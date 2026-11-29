@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://hacs.xyz/docs/faq/custom_repositories/"><img alt="HACS custom repository" src="https://img.shields.io/badge/HACS-custom-41BDF5"></a>
+  <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=olig89&repository=room-routines&category=integration"><img alt="Home Assistant Marketplace, custom repository" src="https://img.shields.io/badge/HA%20Marketplace-custom-41BDF5"></a>
   <a href="https://github.com/olig89/room-routines/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/olig89/room-routines?color=C9701C"></a>
   <img alt="Home Assistant 2026.9 or later" src="https://img.shields.io/badge/Home%20Assistant-2026.9%2B-18BCF2">
   <a href="https://github.com/olig89/room-routines/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/olig89/room-routines/actions/workflows/tests.yml/badge.svg"></a>
@@ -28,7 +28,7 @@ be a Home Assistant scene. A light switched on by hand is left alone, and change
 made by hand are remembered so the page can suggest better looks or times. Each
 room can run in log-only mode first.
 
-**Status: early development.** Install through HACS as a custom repository.
+**Status: early development.** Install from the Home Assistant Marketplace as a custom repository: [open it in your Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=olig89&repository=room-routines&category=integration) (HACS before Home Assistant 2026.11).
 
 ## What you get
 
