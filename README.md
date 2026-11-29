@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://hacs.xyz/docs/faq/custom_repositories/"><img alt="HACS custom repository" src="https://img.shields.io/badge/HACS-custom-41BDF5"></a>
-  <a href="https://github.com/olig89/room-routines/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/olig89/room-routines?color=D9822B"></a>
+  <a href="https://github.com/olig89/room-routines/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/olig89/room-routines?color=C9701C"></a>
   <img alt="Home Assistant 2026.9 or later" src="https://img.shields.io/badge/Home%20Assistant-2026.9%2B-18BCF2">
   <a href="https://github.com/olig89/room-routines/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/olig89/room-routines/actions/workflows/tests.yml/badge.svg"></a>
 </p>
@@ -204,3 +204,7 @@ room can run in log-only mode first.
 
 The full suite needs `pytest-homeassistant-custom-component`, which runs on Linux
 (or WSL) only.
+
+## More integrations
+
+Part of a small family of Home Assistant integrations, built the same way and made to work together: see them all at [olivergill.com/home-assistant](https://olivergill.com/home-assistant/).
