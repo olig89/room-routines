@@ -215,3 +215,41 @@ def test_config_checks():
         office(blends={"Day": -5})
     assert not office().has_sensors
     assert timedelta(minutes=2) == BLEND_STEP
+
+
+# ---- blending by default -----------------------------------------------------
+
+
+def test_a_period_without_blend_minutes_blends_over_the_default_ten():
+    r = room(office(blends={}), "Day", at(5, 9))
+    r.start(at(5, 9), "button")
+    assert r.blend_tick(at(5, 17, 49)).actions == ()  # before 17:50
+    d = r.blend_tick(at(5, 17, 55))
+    [apply] = d.actions
+    assert apply.look.lights[A].brightness_pct == pytest.approx(20.5)
+    assert "blending into Evening (50 %)" in d.reason
+
+
+def test_zero_blend_minutes_switches_blending_off():
+    r = room(office(blends={"Day": 0}), "Day", at(5, 9))
+    r.start(at(5, 9), "button")
+    assert r.blend_tick(at(5, 17, 55)).actions == ()
+    assert r.blending(at(5, 17, 55)) is None
+
+
+def test_no_blend_into_the_very_same_look():
+    # Day has no look of its own: it borrows Morning's, so there's nothing to blend.
+    r = room(office(blends={}), "Morning", at(5, 8))
+    r.start(at(5, 8), "button")
+    assert r.blending(at(5, 8, 55)) is None
+    assert r.blend_tick(at(5, 8, 55)).actions == ()
+
+
+def test_a_short_period_blends_from_its_start_not_part_way_in():
+    config = office(looks={"Morning": FOCUS, "Day": DARK, "Evening": FOCUS}, blends={"Morning": 30},
+                    period_starts={"Morning": time(8, 50), "Evening": time(18, 0)})
+    r = room(config, "Morning", at(5, 8, 50))
+    r.start(at(5, 8, 50), "button")
+    d = r.blend_tick(at(5, 8, 55))
+    [apply] = d.actions
+    assert apply.look.lights[A].brightness_pct == pytest.approx(20.5)  # half of the ten minutes there are

@@ -20,7 +20,7 @@ The config entry's options hold plain JSON:
           "blinds_with_periods": false,
           "start_mode": "off",            (mode a new room starts in; rooms made from areas start off)
           "on_by_hand": "leave" | "routine",
-          "blends": {"Day": 300},          (minutes before the next period to start blending)
+          "blends": {"Day": 300},          (minutes before the next period to start blending; 10 if not listed, 0 for none)
           "period_starts": {"Evening": "18:00"},
           "timers": [{"at": "08:30", "action": "on", "days": "workdays", "only_dark": true,
                       "only_home": ["person.x"]}, ...],
@@ -179,7 +179,7 @@ def room_from(data: Mapping[str, Any]) -> RoomConfig:
         hand_hold=str(data.get("hand_hold") or "minutes"),
         hand_minutes=float(data.get("hand_minutes") or 20),
         ends=tuple(data.get("ends") or ()),
-        blends={str(p): float(m) for p, m in (data.get("blends") or {}).items() if m},
+        blends={str(p): float(m) for p, m in (data.get("blends") or {}).items() if m is not None and m != ""},
         timeouts={str(p): timedelta(seconds=int(s)) for p, s in (data.get("timeouts") or {}).items() if s is not None},
         period_starts={str(p): _time(t) for p, t in (data.get("period_starts") or {}).items() if t},
         timers=tuple(timer_from(t) for t in data.get("timers") or ()),

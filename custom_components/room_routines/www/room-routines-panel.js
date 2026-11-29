@@ -7,7 +7,7 @@
 
 // Must match manifest.json (a test checks). Compared with the running integration so a
 // tab still holding old page code after an update says so.
-const PANEL_VERSION = "0.16.2";
+const PANEL_VERSION = "0.17.0";
 
 const STATE_LABEL = { idle: "Idle", owned: "Lights on by motion", manual: "Switched on by hand" };
 const MODE_LABEL = { off: "Off", log_only: "Log only", live: "Live" };
@@ -22,6 +22,7 @@ const MODE_HELP = {
 };
 const PERIOD_COLOURS = ["#3949ab", "#8e24aa", "#fb8c00", "#fdd835", "#43a047", "#00acc1", "#e53935", "#6d4c41"];
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const BLEND_DEFAULT_MIN = 10; // core/room.py DEFAULT_BLEND_MINUTES
 const ROOM_DEFAULTS = { threshold_lux: 50, timeout_s: 30, fade_out_s: 15, cooldown_s: 30, drift_s: 90 };
 const ON_BY_HAND = {
   leave: "Leave them as they are",
@@ -558,8 +559,8 @@ class RoomRoutinesPanel extends HTMLElement {
     const bits = [];
     const starts = Object.entries(s.period_starts || {});
     if (starts.length) bits.push(`its own times: ${starts.map(([p, t]) => `${esc(p)} from ${esc(t)}`).join(", ")}`);
-    const blends = Object.entries(s.blends || {});
-    if (blends.length) bits.push(blends.map(([p, m]) => `${esc(p)} blends into the next period over ${esc(m)} min`).join(", "));
+    const blends = Object.entries(s.blends || {}).filter(([, m]) => Number(m) !== BLEND_DEFAULT_MIN);
+    if (blends.length) bits.push(blends.map(([p, m]) => Number(m) ? `${esc(p)} blends into the next period over ${esc(m)} min` : `${esc(p)} doesn't blend`).join(", "));
     const timeouts = Object.entries(s.timeouts || {});
     if (timeouts.length) bits.push(timeouts.map(([p, t]) => `goes dark ${esc(durText(Number(t)))} after it empties in ${esc(p)}`).join(", "));
     if ((s.timers || []).length) bits.push(`${s.timers.length} timer${s.timers.length === 1 ? "" : "s"}`);
@@ -1314,11 +1315,11 @@ class RoomRoutinesPanel extends HTMLElement {
         ${order.map((p) => `<tr>
           <td><span class="dot" style="background:${this._periodColour(p)}"></span>${esc(p)}</td>
           <td><input type="time" value="${esc(r.period_starts[p] || "")}" data-own-start="${esc(p)}" aria-label="${esc(p)} starts in this room"> <small class="muted">house: ${esc(houseStart(p))}</small></td>
-          <td><span class="inputunit"><input type="number" min="0" max="1440" step="5" value="${esc(r.blends[p] || "")}" data-blend="${esc(p)}" placeholder="0" aria-label="Blend minutes"> min</span></td>
+          <td><span class="inputunit"><input type="number" min="0" max="1440" step="5" value="${esc(r.blends[p] ?? "")}" data-blend="${esc(p)}" placeholder="${BLEND_DEFAULT_MIN}" aria-label="Blend minutes"> min</span></td>
           ${r.triggers.length || r.holds.length ? `<td><span class="inputunit"><input type="number" min="0" max="7200" step="30" value="${esc(r.timeouts[p] ?? "")}" data-period-timeout="${esc(p)}" placeholder="${esc(r.timeout_s ?? ROOM_DEFAULTS.timeout_s)}" aria-label="${esc(p)}: seconds empty before going dark"> s</span></td>` : ""}
         </tr>`).join("")}
       </table>
-      <span class="help">Leave a start empty to use the house's time; set one to move a period for this room only (an office's Evening after the working day). A period's "go dark" time replaces the room's usual one in that period (shorter at night, say); leave it empty to use the usual one. Blending moves brightness and colour gradually from one period's look to the next's over the minutes before it starts, while the routine runs (looks that set a level and colour; a look of last brightness or a scene from another app doesn't blend).</span>
+      <span class="help">Leave a start empty to use the house's time; set one to move a period for this room only (an office's Evening after the working day). A period's "go dark" time replaces the room's usual one in that period (shorter at night, say); leave it empty to use the usual one. Blending moves brightness and colour gradually from one period's look to the next's over the minutes before it starts, while the routine runs (looks that set a level and colour; a look of last brightness or a scene from another app doesn't blend). Leave it empty to blend over ${BLEND_DEFAULT_MIN} min; 0 switches it off for that period.</span>
       <h3>Timers</h3>
       ${timers || `<div class="meta">None.</div>`}
       <div class="row"><button class="btn small" data-action="timer-add">Add a timer</button></div>
@@ -1925,8 +1926,9 @@ class RoomRoutinesPanel extends HTMLElement {
     );
     root.querySelectorAll("[data-blend]").forEach((el) =>
       el.addEventListener("change", () => {
-        const m = Number(el.value);
-        if (m > 0) this._roomDraft.blends[el.dataset.blend] = m;
+        // Empty: the default blend. 0: no blending in that period.
+        const m = el.value === "" ? NaN : Number(el.value);
+        if (Number.isFinite(m) && m >= 0) this._roomDraft.blends[el.dataset.blend] = m;
         else delete this._roomDraft.blends[el.dataset.blend];
       })
     );

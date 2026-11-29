@@ -234,7 +234,7 @@ def _bands(config: RoomConfig, schedule: Schedule, day: date, facts: DayFacts, d
     bands: list[Band] = []
     for i, (start, end, period) in enumerate(spans):
         nxt = _next_period(spans, i)
-        blend_minutes = 0 if no_blend or nxt is None else int(config.blends.get(period, 0))
+        blend_minutes = 0 if no_blend or nxt is None else int(config.blend_minutes(period))
         blend_from = max(start, end - blend_minutes) if blend_minutes else end
         for seg_a, seg_b, visiting in segments:
             lo, hi = max(seg_a, start), min(seg_b, end)
@@ -249,14 +249,16 @@ def _bands(config: RoomConfig, schedule: Schedule, day: date, facts: DayFacts, d
                 factor = facts.auto_dim if track != NORMAL and source.track == NORMAL else 1.0
                 common = dict(period=period, look=source.look, track=track, factor=factor, cap=cap,
                               visit=visiting)
-                target = None
+                target, tfactor = None, 1.0
                 if a >= blend_from:
-                    # The room blends into the next period's look as it shows on the track it's on now.
+                    # The room blends into the next period's look as it shows on the track it's on now
+                    # (not into the very same look: a period borrowing this one's, say).
                     nsrc = _source(config, schedule, nxt, track, rule, someone, visiting)
                     if nsrc is not None and not nsrc.look.nothing:
-                        target = nsrc
+                        tfactor = facts.auto_dim if track != NORMAL and nsrc.track == NORMAL else 1.0
+                        if (nsrc.look, tfactor) != (source.look, factor):
+                            target = nsrc
                 if target is not None:
-                    tfactor = facts.auto_dim if track != NORMAL and target.track == NORMAL else 1.0
                     bands.append(Band(a, b, blend_to=target.look, blend_period=nxt, blend_factor=tfactor, **common))
                 else:
                     bands.append(Band(a, b, **common))

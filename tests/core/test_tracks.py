@@ -7,7 +7,7 @@ import pytest
 from custom_components.room_routines.core.daylight import DaylightReference, bucket
 from custom_components.room_routines.core.looks import NOTHING, ON, LightTarget, Look, resolve, scaled
 from custom_components.room_routines.core.periods import default_schedule
-from custom_components.room_routines.core.room import ApplyLook, Room, RoomConfig
+from custom_components.room_routines.core.room import TRACK_FADE, ApplyLook, Room, RoomConfig
 from custom_components.room_routines.core.sun import SunPosition
 from custom_components.room_routines.core.tracks import (
     DIM,
@@ -227,9 +227,13 @@ def test_a_lit_room_drifts_to_its_dim_look_when_the_day_turns_dim():
     assert [a.look for a in first.actions if isinstance(a, ApplyLook)] == [DAY]
     d = r.track_changed(DIM, at(30, 12, 5))
     [apply] = [a for a in d.actions if isinstance(a, ApplyLook)]
-    assert apply.look == DAY_DIM and apply.transition == cfg.drift
+    assert apply.look == DAY_DIM and apply.transition == TRACK_FADE  # by itself: a slow fade
     assert "Dark Day" in d.reason and "Day look for Dark Days" in d.reason
     assert r.track_changed(DIM, at(30, 12, 6)).actions == ()
+    # Chosen by hand, it moves at the room's drift.
+    back = r.track_changed(NORMAL, at(30, 12, 7), by_hand=True)
+    [apply] = [a for a in back.actions if isinstance(a, ApplyLook)]
+    assert apply.look == DAY and apply.transition == cfg.drift
 
 
 def test_an_empty_room_just_remembers_the_track():

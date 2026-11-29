@@ -55,14 +55,16 @@ def test_a_motion_room_gets_one_every_day_lane_of_visits():
     assert all(b.visit for b in lane.bands)
     # Late Afternoon has no look of its own: it borrows Day's, so the two make one band.
     day = next(b for b in lane.bands if b.period == "Day to Late Afternoon")
-    assert day.look == BRIGHT and (day.start, day.end) == (540, 1200)
+    assert day.look == BRIGHT and (day.start, day.end) == (540, 1190)  # then 10 min blending into Bedtime
 
 
 def test_an_all_day_routine_runs_from_its_timer_to_lights_out_with_its_blend():
     [lane] = room_lanes(office(), SCHEDULE, facts(lights_out=60))
     spans = [(b.start, b.end, b.period, b.blend_period) for b in lane.bands]
     assert spans[0] == (0, 60, "Overnight", None)  # still on from yesterday until Lights out
-    assert (540, 1200, "Day", None) not in spans and spans[1][:2] == (540, 1200)  # Day and its borrower
+    # Day and its borrower (no blend between the same look), then the default 10 min into Bedtime.
+    assert (540, 1200, "Day", None) not in spans and spans[1][:2] == (540, 1190)
+    assert (1190, 1200, "Late Afternoon", "Bedtime") in spans
     assert (1200, 1260, "Bedtime", None) in spans
     assert (1260, 1380, "Bedtime", "Overnight") in spans  # the two-hour blend into Game Time
     assert not any(b.visit for b in lane.bands)
@@ -91,7 +93,7 @@ def test_a_lights_out_counts_only_on_the_days_it_runs():
 
 
 def test_no_blend_into_the_same_period_before_midnight():
-    [lane] = room_lanes(office(blends={"Overnight": 30}), SCHEDULE, facts(lights_out=60))
+    [lane] = room_lanes(office(blends={"Overnight": 30, "Bedtime": 0}), SCHEDULE, facts(lights_out=60))
     assert not any(b.blend_period == "Overnight" for b in lane.bands)
     assert lane.bands[-1].end == 1440 and lane.bands[-1].blend_to is None
 

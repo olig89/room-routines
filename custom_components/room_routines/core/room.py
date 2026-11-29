@@ -130,6 +130,11 @@ BLENDS = "blends"  # until the routine moves on, blending into the next period w
 HAND_HOLDS = (UNTIL_OFF, MOVES_ON, FOR_MINUTES, BLENDS)
 ADOPT_WAIT = timedelta(seconds=3)  # let a hand switch-on settle before taking over
 BLEND_STEP = timedelta(minutes=2)  # how often a blending room is moved on
+# A period with no blend minutes of its own blends over these; 0 turns it off.
+DEFAULT_BLEND_MINUTES = 10.0
+# A Dark Day starting or ending by itself (the light outside) fades this slowly;
+# one chosen by hand moves at the room's drift.
+TRACK_FADE = timedelta(minutes=10)
 # After a restart, how long a sensor that hasn't reported counts as "someone's there".
 UNHEARD_FOR = timedelta(minutes=15)
 NO_LOOK = "the room has no look to switch on in any period: set one in its looks table"
@@ -174,6 +179,7 @@ class RoomConfig:
     # Sensors that end a visit the moment they go off (a door closing).
     ends: tuple[str, ...] = ()
     # Blend into the next period over the last N minutes of a period: {period: minutes}.
+    # A period not listed uses DEFAULT_BLEND_MINUTES; 0 means no blending.
     blends: Mapping[str, float] = field(default_factory=dict)
     # Some periods go dark sooner (or later) once the room empties: {period: timeout}.
     timeouts: Mapping[str, timedelta] = field(default_factory=dict)
@@ -188,6 +194,10 @@ class RoomConfig:
     rules: tuple[Rule, ...] = ()
     # Signals: some lights show something while it's true (first in the list wins).
     signals: tuple[Signal, ...] = ()
+
+    def blend_minutes(self, period: str) -> float:
+        """How many minutes before the next period this one starts blending into it."""
+        return float(self.blends.get(period, DEFAULT_BLEND_MINUTES))
 
     def __post_init__(self) -> None:
         overlap = set(self.triggers) & set(self.holds)
@@ -552,13 +562,13 @@ class Room:
         f, nxt, _ = window
         here = self._as_lights(self.source(layer))
         there = self._as_lights(self._resolve(layer, nxt))
-        if here is None or there is None:
-            return None
+        if here is None or there is None or here == there:
+            return None  # nothing to blend (a period borrowing this one's look, say)
         return f, nxt, blend(here, there, f)
 
     def _window(self, now: datetime) -> tuple[float, str, datetime] | None:
         """(fraction, next period, its start) while the room's blend window is open."""
-        minutes = self.config.blends.get(self.period, 0)
+        minutes = self._blend_minutes(now)
         if not minutes or (self.rule is not None and self.rule.action == LOOK):
             return None
         at = self.schedule.current(now)
@@ -568,6 +578,15 @@ class Room:
         if f is None:
             return None
         return f, at.next_name, at.next_start
+
+    def _blend_minutes(self, now: datetime) -> float:
+        """This period's blend minutes, no longer than the period itself (a short
+        period blends from its start, so it doesn't jump part-way in)."""
+        minutes = self.config.blend_minutes(self.period)
+        if not minutes:
+            return 0.0
+        at = self.schedule.current(now)
+        return min(minutes, (at.next_start - at.started) / timedelta(minutes=1))
 
     def _held_blend(self, now: datetime) -> tuple[Look, float, str] | None:
         """(look, fraction, next period) for lights held by hand in a BLENDS room while
@@ -584,7 +603,7 @@ class Room:
         if there is None:
             return None
         there, _ = self._cap(there, 1.0)
-        minutes = self.config.blends[self.period]
+        minutes = self._blend_minutes(now)
         lights: dict[str, LightTarget] = {}
         for light in self.hand:
             if light not in self.hand_set:
@@ -1261,15 +1280,22 @@ class Room:
                 decision = self._decide(f"{decision.reason}; {over.reason}", *decision.actions, *over.actions)
         return decision
 
-    def track_changed(self, track: str, now: datetime) -> Decision:
+    def track_changed(self, track: str, now: datetime, by_hand: bool = False) -> Decision:
+        """The day turned into a Dark Day or back. By itself it fades over
+        ``TRACK_FADE`` (it can't blend ahead: nobody knows it's coming); chosen by
+        hand it moves at the room's drift."""
         if track == self.track:
             return self._unchanged()
         self.track = track
-        return self._restyle(TRACK_LABELS.get(track, track), blinds=False, now=now)
+        over = self.config.drift if by_hand else max(self.config.drift, TRACK_FADE)
+        return self._restyle(TRACK_LABELS.get(track, track), blinds=False, now=now, over=over)
 
-    def _restyle(self, reason: str, blinds: bool, now: datetime, release: bool = True) -> Decision:
-        """The look changed under the room: move a lit room to it. ``release`` False
-        when nothing really moved on (picking up after a restart)."""
+    def _restyle(self, reason: str, blinds: bool, now: datetime, release: bool = True,
+                 over: timedelta | None = None) -> Decision:
+        """The look changed under the room: move a lit room to it over ``over`` (the
+        room's drift unless given). ``release`` False when nothing really moved on
+        (picking up after a restart)."""
+        over = self.config.drift if over is None else over
         if release and self._moves_on():
             reason += " (changes by hand let go)"
         look = self._look()
@@ -1281,7 +1307,7 @@ class Room:
                 reason += ": lights left as changed by hand"
             else:
                 lit, factor, name = self._target(now)
-                actions.append(ApplyLook(lit, self._power_for(lit), self.config.drift, factor))
+                actions.append(ApplyLook(lit, self._power_for(lit), over, factor))
                 reason += f": drifting to the {name}{self._hand_tail()}"
                 if self._boosting():
                     self._note_someone_lit()
@@ -1290,12 +1316,12 @@ class Room:
                     nothing = self._look(Layer.AMBIENT).nothing
                     off = self._handover(None if nothing else lit, factor)
                     if off:
-                        actions.append(TurnOff(off, self.config.drift))
+                        actions.append(TurnOff(off, over))
         elif self.state is State.OWNED and self.someone_lit and not self.paused:
             # Nothing to show now ("do nothing"): what Someone's there lit goes off.
             off = self._handover(None, 1.0)
             if off:
-                actions.append(TurnOff(off, self.config.drift))
+                actions.append(TurnOff(off, over))
         return self._decide(reason, *actions)
 
     def set_context(

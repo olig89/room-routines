@@ -58,7 +58,8 @@ room can run in log-only mode first.
   - **its own period times**: move a period for this room only;
   - **blending**: over the minutes before the next period starts, brightness and
     colour move gradually from one look to the next (looks that set a level and
-    colour temperature or colour);
+    colour temperature or colour). Every period blends over its last 10 minutes
+    unless the room sets its own minutes; 0 switches it off;
   - **lights switched on another way** (a wall switch, an app): leave them alone
     (default) or start the routine;
   - **timers**: start the routine or switch off at a time, every day, on workdays
@@ -166,8 +167,9 @@ room can run in log-only mode first.
   on the ground is also a Dark Day, whatever a clear day would give (Normal again
   above 180 W/m²; 0 switches it off): far north in winter even a clear noon is
   darker than a grey summer day. No reading keeps the current day. A period without
-  its own Dark Day look uses its Normal one, and a lit room drifts to the new
-  look when the day turns.
+  its own Dark Day look uses its Normal one, and a lit room fades to the new
+  look over 10 minutes when the day turns by itself (at the room's drift time
+  when you pick it by hand).
   **Brightness** (optional): on a Dark Day, a period without its own Dark Day
   look uses its Normal look at this brightness: below 100 % dims (at 50 %, a
   light at 66 % comes on at 33 %), above 100 % brightens, but only up to each

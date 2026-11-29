@@ -59,7 +59,7 @@ def test_routine_settings_are_kept_and_checked():
     }
     options, room_id = add_room(base(), data)
     room = options["rooms"][room_id]
-    assert room["blends"] == {"Day": 300}
+    assert room["blends"] == {"Day": 300, "Evening": 0}  # 0 kept: that period doesn't blend
     assert room["period_starts"] == {"Evening": "18:00"}
     assert room["timers"][0]["days"] == "workdays"
     with pytest.raises(SettingsError) as err:
@@ -75,7 +75,7 @@ def test_routine_settings_are_kept_and_checked():
         )],
         [], {"Day": "Work"},
     )
-    assert renamed["rooms"][room_id]["blends"] == {"Work": 300}
+    assert renamed["rooms"][room_id]["blends"] == {"Work": 300, "Evening": 0}
 
 
 def test_areas_become_rooms_that_start_off_and_stay_hidden_once_removed():

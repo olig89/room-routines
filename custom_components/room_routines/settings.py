@@ -93,7 +93,8 @@ def clean_room(user_input: Mapping[str, Any], previous: Mapping[str, Any] | None
     sensors = set(room["triggers"]) | set(room["holds"])
     room["ends"] = [s for s in user_input.get("ends", room.get("ends")) or [] if s in sensors]
     room["blends"] = {
-        str(p): int(m) for p, m in (user_input.get("blends", room.get("blends")) or {}).items() if m
+        str(p): int(m) for p, m in (user_input.get("blends", room.get("blends")) or {}).items()
+        if m is not None and m != ""  # 0 turns a period's blend off; left out, it uses the default
     }
     room["timeouts"] = {
         str(p): int(s) for p, s in (user_input.get("timeouts", room.get("timeouts")) or {}).items()
