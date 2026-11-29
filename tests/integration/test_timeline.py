@@ -69,8 +69,11 @@ async def test_the_timeline_gives_each_room_its_lanes(hass, lights, hass_ws_clie
     [base, *informs] = office["lanes"]
     assert base["label"] == "Every day"
     starts = [(b["start"], b["end"], b["blend_period"]) for b in base["bands"]]
-    assert (540, 960, None) in starts and (960, 1020, "Evening") in starts  # the hour-long blend before Evening
-    day = next(b for b in base["bands"] if b["start"] == 540)
+    # The hour-long blend centred on Evening's start: half before, half after.
+    assert (555, 990, None) in starts and (990, 1020, "Evening") in starts and (1020, 1050, "Evening") in starts
+    before = next(b for b in base["bands"] if b["start"] == 990)
+    assert (before["blend_lo"], before["blend_hi"]) == (0.0, 0.5)
+    day = next(b for b in base["bands"] if b["start"] == 555)
     assert day["look"]["lights"][0]["pct"] == 40 and day["look"]["lights"][0]["kelvin"] == 5000
     assert [(l["key"], l["label"], l["index"]) for l in informs] == [("inform", "Muted", 0), ("inform", "In a call", 1)]
     assert informs[1]["look"]["lights"][0]["rgb"] == [102, 0, 255]

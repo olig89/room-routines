@@ -83,6 +83,7 @@ def _band_json(hass: HomeAssistant, runner: RoomRunner, band: Band) -> dict[str,
         "look": look_json(hass, runner, band.look, band.factor, band.cap),
         "blend_to": look_json(hass, runner, band.blend_to, band.blend_factor, band.cap),
         "blend_period": band.blend_period, "cap": band.cap,
+        "blend_lo": round(band.blend_lo, 3), "blend_hi": round(band.blend_hi, 3),
     }
 
 

@@ -22,7 +22,7 @@ const MODE_HELP = {
 };
 const PERIOD_COLOURS = ["#3949ab", "#8e24aa", "#fb8c00", "#fdd835", "#43a047", "#00acc1", "#e53935", "#6d4c41"];
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const BLEND_DEFAULT_MIN = 10; // core/room.py DEFAULT_BLEND_MINUTES
+const BLEND_DEFAULT_MIN = 30; // core/room.py DEFAULT_BLEND_MINUTES
 const ROOM_DEFAULTS = { threshold_lux: 50, timeout_s: 30, fade_out_s: 15, cooldown_s: 30, drift_s: 90 };
 const ON_BY_HAND = {
   leave: "Leave them as they are",
@@ -1051,8 +1051,12 @@ class RoomRoutinesPanel extends HTMLElement {
       const c = tlMid(cs);
       let bg;
       if (b.blend_to) {
+        // The part of the blend this band covers: a blend is centred on the changeover, so
+        // the band before it runs from the first look to halfway, the band after on from there.
         const to = tlColours(b.blend_to);
-        bg = `linear-gradient(90deg, ${tlCss(c)}, ${tlCss(to ? tlMid(to) : c)})`;
+        const t = to ? tlMid(to) : c;
+        const mix = (f) => c.map((v, i) => Math.round(v + (t[i] - v) * f));
+        bg = `linear-gradient(90deg, ${tlCss(mix(b.blend_lo ?? 0))}, ${tlCss(mix(b.blend_hi ?? 1))})`;
       } else if (cs.length > 1) {
         bg = `linear-gradient(180deg, ${tlCss(cs[0])} 0 50%, ${tlCss(cs[1])} 50% 100%)`;
       } else if (b.visit) {
@@ -1094,7 +1098,7 @@ class RoomRoutinesPanel extends HTMLElement {
     if (!band) return "";
     const look = band.look || {};
     const rows = (look.lights || []).map((l) => `<tr><td>${esc(l.name)}</td><td>${l.on ? (l.pct != null ? `${l.pct} %` : "last brightness") + (l.kelvin ? ` · ${l.kelvin} K` : l.rgb ? ` · <span class="tl-dot" style="background:rgb(${l.rgb.join(",")})"></span>` : "") : "off"}</td></tr>`).join("");
-    const how = band.blend_to ? `Blending into ${esc(band.blend_period)}'s look (${esc(band.blend_to.name)}).` : band.visit ? "While someone's there." : "On through this time while the routine runs.";
+    const how = band.blend_to ? `Blending from ${esc(look.name)} into ${esc(band.blend_period)}'s look (${esc(band.blend_to.name)}), ${Math.round((band.blend_lo ?? 0) * 100)}–${Math.round((band.blend_hi ?? 1) * 100)} % of the way.` : band.visit ? "While someone's there." : "On through this time while the routine runs.";
     return `<div class="tl-row"><div></div><div class="tl-pop" role="note">
       <div class="eyebrow">${esc(r.name)} · ${esc(lane.label)} · ${esc(band.period || "")} ${tlTime(band.start)}–${tlTime(band.end)}</div>
       <div><b>${esc(look.name)}</b> <span class="meta">${look.kind === "scene" ? "scene" : look.kind === "nothing" ? "" : "look"}${band.track === "dim" ? " · Dark Day" : ""}${band.cap != null ? ` · no brighter than ${band.cap} %` : ""}</span></div>
@@ -1110,7 +1114,7 @@ class RoomRoutinesPanel extends HTMLElement {
     return `<details class="tl-legend" data-pref="tl-legend"${loadPref("tl-legend", true) ? " open" : ""}><summary>How to read it</summary><div class="tl-legendgrid">${[
       [sw(tlStripes(warm)), "Striped: what a visit gets. The room is dark until someone comes in."],
       [sw(tlCss(warm)), "Solid: on through the day, as an all-day routine."],
-      [sw(`linear-gradient(90deg, ${tlCss(tlShade(kelvinRgb(2200), 5))}, ${tlCss(warm)})`), "Gradient: blending into the next period's look."],
+      [sw(`linear-gradient(90deg, ${tlCss(tlShade(kelvinRgb(2200), 5))}, ${tlCss(warm)})`), "Gradient: blending from one period's look into the next, across the changeover."],
       [sw("var(--card-background-color)", `<div class="tl-visit" style="left:30%;width:25%;background:${tlCss(warm)}"></div>`), "Block: when the lights were really on today (grey: switched on another way)."],
       [sw("var(--card-background-color)", `<div class="tl-hand" style="left:25%;width:40%"></div>`), "Orange stripes: a light left as someone set it by hand."],
       [sw("var(--card-background-color)", `<div class="tl-held" style="left:20%;width:50%"></div>`), "Underline on a rule's lane: when that rule held today."],
@@ -1308,7 +1312,7 @@ class RoomRoutinesPanel extends HTMLElement {
       </select><span class="help">A wall switch or another app. Starting the routine gives the lights the period's look and then follows the day.</span></label>
       <label>A light changed by hand is left as set <select data-room-field="hand_hold">
         ${Object.entries(HAND_HOLD).map(([k, v]) => `<option value="${k}" ${k === r.hand_hold ? "selected" : ""}>${v}</option>`).join("")}
-      </select><span class="help">Only the lights you change are left alone; the room's other lights carry on with the routine. "Moves on" means a new period starts, the day turns into a Dark Day or back, a rule starts or ends, or someone arrives or leaves. Then the light goes back to what the room is doing. "Blending into it" works with the period's blend minutes below: over them the light moves from how you set it to the next period's look (one in a colour where the next look has a white, or the other way round, waits for the period start). It's let go when the routine moves on, as above.</span></label>
+      </select><span class="help">Only the lights you change are left alone; the room's other lights carry on with the routine. "Moves on" means a new period starts, the day turns into a Dark Day or back, a rule starts or ends, or someone arrives or leaves. Then the light goes back to what the room is doing. "Blending into it" works with the period's blend minutes below: over the half before the period starts the light moves from how you set it to where the room's look is at the changeover (one in a colour where the next look has a white, or the other way round, waits for the period start). It's let go when the routine moves on, as above.</span></label>
       ${r.hand_hold === "minutes" ? `<label>For <span class="inputunit"><input type="number" min="1" max="1440" step="5" value="${esc(r.hand_minutes)}" data-room-field="hand_minutes" aria-label="Minutes"> min</span></label>` : ""}
       <table class="plain periods">
         <tr><th>Period</th><th>This room's start</th><th>Blend into the next period over</th>${r.triggers.length || r.holds.length ? "<th>Go dark once empty for</th>" : ""}</tr>
@@ -1319,7 +1323,7 @@ class RoomRoutinesPanel extends HTMLElement {
           ${r.triggers.length || r.holds.length ? `<td><span class="inputunit"><input type="number" min="0" max="7200" step="30" value="${esc(r.timeouts[p] ?? "")}" data-period-timeout="${esc(p)}" placeholder="${esc(r.timeout_s ?? ROOM_DEFAULTS.timeout_s)}" aria-label="${esc(p)}: seconds empty before going dark"> s</span></td>` : ""}
         </tr>`).join("")}
       </table>
-      <span class="help">Leave a start empty to use the house's time; set one to move a period for this room only (an office's Evening after the working day). A period's "go dark" time replaces the room's usual one in that period (shorter at night, say); leave it empty to use the usual one. Blending moves brightness and colour gradually from one period's look to the next's over the minutes before it starts, while the routine runs (looks that set a level and colour; a look of last brightness or a scene from another app doesn't blend). Leave it empty to blend over ${BLEND_DEFAULT_MIN} min; 0 switches it off for that period.</span>
+      <span class="help">Leave a start empty to use the house's time; set one to move a period for this room only (an office's Evening after the working day). A period's "go dark" time replaces the room's usual one in that period (shorter at night, say); leave it empty to use the usual one. Blending moves brightness and colour gradually from one period's look to the next's over these minutes, half before the next period starts and half after, while the routine runs (looks that set a level and colour; a look of last brightness or a scene from another app doesn't blend). Leave it empty to blend over ${BLEND_DEFAULT_MIN} min; 0 switches it off for that period.</span>
       <h3>Timers</h3>
       ${timers || `<div class="meta">None.</div>`}
       <div class="row"><button class="btn small" data-action="timer-add">Add a timer</button></div>

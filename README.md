@@ -56,10 +56,12 @@ room can run in log-only mode first.
   Sensors are optional.
 - **Time-based routines** (per room, all optional):
   - **its own period times**: move a period for this room only;
-  - **blending**: over the minutes before the next period starts, brightness and
-    colour move gradually from one look to the next (looks that set a level and
-    colour temperature or colour). Every period blends over its last 10 minutes
-    unless the room sets its own minutes; 0 switches it off;
+  - **blending**: brightness and colour move gradually from one period's look to
+    the next over a window centred on the changeover, half before and half after
+    (looks that set a level and colour temperature or colour). Every period blends
+    over 30 minutes (15 either side) unless the room sets its own minutes; 0
+    switches it off. A light that can't blend (off, or at its last brightness)
+    changes at the changeover;
   - **lights switched on another way** (a wall switch, an app): leave them alone
     (default) or start the routine;
   - **timers**: start the routine or switch off at a time, every day, on workdays
@@ -75,9 +77,9 @@ room can run in log-only mode first.
   routine moves on (a new period, a Dark Day change, a rule starting or ending,
   someone arriving or the room emptying), and then goes back to what the room
   is doing. A room that blends can instead leave it as set until the next
-  period, blending into it: over the room's blend minutes the light moves from
-  how it was set (a scene picked for dinner) to the next period's look, and the
-  next period takes it back when it starts. A light set to a colour where the
+  period, blending into it: over the first half of the room's blend the light
+  moves from how it was set (a scene picked for dinner) to where the room's look
+  is at the changeover, and the next period takes it back when it starts. A light set to a colour where the
   next look has a white (or the other way round), or one that was off, waits
   for the next period instead. It's also let go when the routine moves on in
   another way, as above. The room's own changes aren't mistaken for a person's: a light

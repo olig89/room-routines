@@ -143,7 +143,7 @@ async def test_a_light_that_fades_by_itself_gets_plain_commands(hass, lights, fr
         "Evening": {"lights": {CEILING: {"on": True, "brightness_pct": 80}}},
         "Overnight": {"lights": {CEILING: {"on": True, "brightness_pct": 10}}},
     }
-    await setup(hass, looks=looks, self_fading=[CEILING])
+    await setup(hass, looks=looks, self_fading=[CEILING], blends={"Evening": 0})
     await motion(hass, True)
     freezer.move_to("2026-09-28 20:00:00+00:00")  # 23:00 Helsinki: drift to Overnight
     async_fire_time_changed(hass)
@@ -231,7 +231,7 @@ async def test_period_change_drifts_a_lit_room(hass, lights, freezer):
         "Evening": {"lights": {CEILING: {"on": True, "brightness_pct": 80}}},
         "Overnight": {"lights": {CEILING: {"on": True, "brightness_pct": 10}}},
     }
-    await setup(hass, looks=looks)
+    await setup(hass, looks=looks, blends={"Evening": 0})
     await motion(hass, True)
     assert lights.of("turn_on")[-1]["brightness_pct"] == 80
     freezer.move_to("2026-09-28 20:00:00+00:00")  # 23:00 Helsinki

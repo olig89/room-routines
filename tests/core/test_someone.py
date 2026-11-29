@@ -111,8 +111,8 @@ def test_blending_keeps_someones_lights_over_the_blend():
         blends={"Day": 60},
     ), default_schedule(), "Day", False, at(28, 16))
     room.start(at(28, 16), "timer")
-    room.sensor(MOTION, True, at(28, 16, 30))
-    d = room.blend_tick(at(28, 16, 30))
+    room.sensor(MOTION, True, at(28, 16, 45))
+    d = room.blend_tick(at(28, 16, 45))
     look = applied(d).look
     assert look.lights[CEILING] == BRIGHT
     assert 10 < look.lights[LAMP].brightness_pct < 50

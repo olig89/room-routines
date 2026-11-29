@@ -110,7 +110,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
 from enum import Enum
 
-from .blend import blend, blend_held, blendable, fraction
+from .blend import blend, blend_held, blendable, fraction, halves
 from .layers import Layer
 from .looks import LightTarget, Look, LookSource, resolve, scaled
 from .lux import AmbientTracker, dark_enough
@@ -130,8 +130,9 @@ BLENDS = "blends"  # until the routine moves on, blending into the next period w
 HAND_HOLDS = (UNTIL_OFF, MOVES_ON, FOR_MINUTES, BLENDS)
 ADOPT_WAIT = timedelta(seconds=3)  # let a hand switch-on settle before taking over
 BLEND_STEP = timedelta(minutes=2)  # how often a blending room is moved on
-# A period with no blend minutes of its own blends over these; 0 turns it off.
-DEFAULT_BLEND_MINUTES = 10.0
+# A period with no blend minutes of its own blends over these (half before the
+# changeover, half after); 0 turns it off.
+DEFAULT_BLEND_MINUTES = 30.0
 # A Dark Day starting or ending by itself (the light outside) fades this slowly;
 # one chosen by hand moves at the room's drift.
 TRACK_FADE = timedelta(minutes=10)
@@ -147,6 +148,18 @@ class State(Enum):
     IDLE = "idle"
     OWNED = "owned"
     MANUAL = "manual"
+
+
+@dataclass(frozen=True)
+class BlendWindow:
+    """A blend from one period into the next, centred on the changeover."""
+
+    f: float  # 0..1 through the whole blend: 0.5 at the changeover
+    from_period: str
+    to_period: str
+    start: datetime
+    changeover: datetime
+    end: datetime
 
 
 @dataclass(frozen=True)
@@ -178,7 +191,7 @@ class RoomConfig:
     hand_minutes: float = 30.0
     # Sensors that end a visit the moment they go off (a door closing).
     ends: tuple[str, ...] = ()
-    # Blend into the next period over the last N minutes of a period: {period: minutes}.
+    # Blend into the next period over N minutes centred on the changeover: {period: minutes}.
     # A period not listed uses DEFAULT_BLEND_MINUTES; 0 means no blending.
     blends: Mapping[str, float] = field(default_factory=dict)
     # Some periods go dark sooner (or later) once the room empties: {period: timeout}.
@@ -196,7 +209,8 @@ class RoomConfig:
     signals: tuple[Signal, ...] = ()
 
     def blend_minutes(self, period: str) -> float:
-        """How many minutes before the next period this one starts blending into it."""
+        """How many minutes this period's blend into the next one lasts (centred on
+        the changeover)."""
         return float(self.blends.get(period, DEFAULT_BLEND_MINUTES))
 
     def __post_init__(self) -> None:
@@ -551,76 +565,86 @@ class Room:
             return None
         return scaled(Look(look.lights), self._factor_for(source))
 
-    def blending(self, now: datetime, layer: Layer | None = None) -> tuple[float, str, Look] | None:
-        """(fraction, next period, blended look) while the room is blending, else None.
-        Blending belongs to the routine when it's running, else to the layer on top."""
+    def blending(self, now: datetime, layer: Layer | None = None) -> tuple[float, str, Look, str] | None:
+        """(fraction, period blended into, blended look, period blended from) while
+        the room is blending, else None. Blending belongs to the routine when it's
+        running, else to the layer on top."""
         if layer is None:
             layer = Layer.AMBIENT if self.ambient_on else self._top()
-        window = self._window(now)
-        if window is None:
+        w = self._window(now)
+        if w is None:
             return None
-        f, nxt, _ = window
-        here = self._as_lights(self.source(layer))
-        there = self._as_lights(self._resolve(layer, nxt))
+        here = self._as_lights(self._resolve(layer, w.from_period))
+        there = self._as_lights(self._resolve(layer, w.to_period))
         if here is None or there is None or here == there:
-            return None  # nothing to blend (a period borrowing this one's look, say)
-        return f, nxt, blend(here, there, f)
+            return None  # nothing to blend (a period borrowing the other's look, say)
+        return w.f, w.to_period, blend(here, there, w.f), w.from_period
 
-    def _window(self, now: datetime) -> tuple[float, str, datetime] | None:
-        """(fraction, next period, its start) while the room's blend window is open."""
-        minutes = self._blend_minutes(now)
-        if not minutes or (self.rule is not None and self.rule.action == LOOK):
+    def _window(self, now: datetime) -> BlendWindow | None:
+        """The blend the room is in now: the second half of the one into this period,
+        or the first half of the one into the next."""
+        if self.rule is not None and self.rule.action == LOOK:
             return None
         at = self.schedule.current(now)
         if at.name != self.period:
             return None  # the period was chosen by hand: no blending
-        f = fraction(now, at.next_start, minutes)
+        before = self.schedule.current(at.started - timedelta(microseconds=1))
+        after = self.schedule.current(at.next_start)
+        return (self._blend_at(now, before.name, at.name, before.started, at.started, at.next_start)
+                or self._blend_at(now, at.name, at.next_name, at.started, at.next_start, after.next_start))
+
+    def _blend_at(self, now: datetime, a: str, b: str, a_start: datetime, changeover: datetime,
+                  b_end: datetime) -> BlendWindow | None:
+        minutes = self.config.blend_minutes(a)
+        if not minutes or a == b:
+            return None
+        ahead, behind = halves(minutes, changeover - a_start, b_end - changeover)
+        f = fraction(now, changeover, ahead, behind)
         if f is None:
             return None
-        return f, at.next_name, at.next_start
-
-    def _blend_minutes(self, now: datetime) -> float:
-        """This period's blend minutes, no longer than the period itself (a short
-        period blends from its start, so it doesn't jump part-way in)."""
-        minutes = self.config.blend_minutes(self.period)
-        if not minutes:
-            return 0.0
-        at = self.schedule.current(now)
-        return min(minutes, (at.next_start - at.started) / timedelta(minutes=1))
+        return BlendWindow(f, a, b, changeover - ahead, changeover, changeover + behind)
 
     def _held_blend(self, now: datetime) -> tuple[Look, float, str] | None:
-        """(look, fraction, next period) for lights held by hand in a BLENDS room while
-        the blend window is open: each moves from how it was set to the next look.
-        One set during the window starts from there, so it doesn't jump."""
+        """(look, fraction, next period) for lights held by hand in a BLENDS room over
+        the first half of a blend: each moves from how it was set to where the room's
+        look is at the changeover (where it's let go). One set during the window
+        starts from there, so it doesn't jump."""
         if self.config.hand_hold != BLENDS or not self.hand:
             return None
-        window = self._window(now)
-        if window is None:
+        w = self._window(now)
+        if w is None or w.from_period != self.period:
             return None
-        f, nxt, next_start = window
         layer = Layer.AMBIENT if self.ambient_on else self._top()
-        there = self._as_lights(self._resolve(layer, nxt))
+        there = self._as_lights(self._resolve(layer, w.to_period))
         if there is None:
             return None
+        here = self._as_lights(self._resolve(layer, w.from_period))
+        mid = blend(here, there, 0.5) if here is not None else there
+        mid, _ = self._cap(mid, 1.0)
         there, _ = self._cap(there, 1.0)
-        minutes = self._blend_minutes(now)
+        span = w.changeover - w.start
+        g = (now - w.start) / span
         lights: dict[str, LightTarget] = {}
         for light in self.hand:
             if light not in self.hand_set:
                 continue  # how it was set isn't known: it waits for the period start
             target, since = self.hand_set[light]
-            f0 = fraction(since, next_start, minutes) or 0.0
-            moved = blend_held(target, there.lights.get(light), (f - f0) / (1 - f0))
+            g0 = min(1.0, max(0.0, (since - w.start) / span))
+            if g0 >= 1.0:
+                continue
+            moved = blend_held(target, mid.lights.get(light) or there.lights.get(light), (g - g0) / (1 - g0))
             if moved is not None:
                 lights[light] = moved
-        return (Look(lights), f, nxt) if lights else None
+        return (Look(lights), w.f, w.to_period) if lights else None
 
     def _layer_target(self, layer: Layer, now: datetime, blending: bool = True) -> tuple[Look, float, str]:
         """One layer's look as it should be sent now, blending included."""
         b = self.blending(now, layer) if blending else None
         if b is not None:
-            f, nxt, look = b
-            return look, 1.0, f"{self.period} look, blending into {nxt} ({round(f * 100)} %)"
+            f, into, look, out_of = b
+            if into == self.period:
+                return look, 1.0, f"{out_of} look, blending into {into} ({round(f * 100)} %)"
+            return look, 1.0, f"{self.period} look, blending into {into} ({round(f * 100)} %)"
         look, factor = self._to_apply(self._look(layer), layer)
         return look, factor, self._look_name(layer, tail=False)
 
@@ -1365,6 +1389,12 @@ class Room:
                 self._last_blend = look
                 actions += self._shield(ApplyLook(look, self._power_for(look), BLEND_STEP, factor))
                 reasons.append(name)
+        elif not self.paused and self._last_blend is not None:
+            # The blend has just ended (after the changeover): the period's own look, once.
+            self._last_blend = None
+            look, factor, name = self._target(now)
+            actions += self._shield(ApplyLook(look, self._power_for(look), BLEND_STEP, factor))
+            reasons.append(f"blend done: {name}")
         if held is not None:
             look, f, nxt = held
             self._last_held = look

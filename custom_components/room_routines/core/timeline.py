@@ -50,8 +50,12 @@ class Band:
     cap: float | None = None  # a "no brighter than" rule
     visit: bool = True  # only while someone's there
     blend_to: Look | None = None
-    blend_period: str | None = None
+    blend_period: str | None = None  # the period being blended into
     blend_factor: float = 1.0  # Dark Day brightness on the look being blended into
+    # How far through the blend (0..1, 0.5 at the changeover) the band starts and ends:
+    # ``look`` is where the blend starts, ``blend_to`` where it ends.
+    blend_lo: float = 0.0
+    blend_hi: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,24 @@ def _next_period(spans: list[tuple[int, int, str]], index: int) -> str | None:
     if index + 1 < len(spans):
         return spans[index + 1][2]
     return None if spans[0][0] == 0 and spans[0][1] < DAY and spans[0][2] == spans[index][2] else spans[0][2]
+
+
+def _length(spans: list[tuple[int, int, str]], index: int) -> int:
+    """A period's whole length in minutes, across midnight where it runs on."""
+    start, end, name = spans[index]
+    if index == 0 and spans[-1][2] == name and spans[-1][1] == DAY and _next_period(spans, len(spans) - 1) is None:
+        return end - start + spans[-1][1] - spans[-1][0]
+    if index == len(spans) - 1 and _next_period(spans, index) is None:
+        return end - start + spans[0][1] - spans[0][0]
+    return end - start
+
+
+def _previous_period(spans: list[tuple[int, int, str]], index: int) -> str | None:
+    """The period before this span; None where it runs on from yesterday."""
+    if index > 0:
+        return spans[index - 1][2]
+    last = len(spans) - 1
+    return spans[last][2] if _next_period(spans, last) == spans[0][2] and spans[last][2] != spans[0][2] else None
 
 
 def _own_someone(config: RoomConfig, period: str, track: str) -> LookSource | None:
@@ -233,35 +255,51 @@ def _bands(config: RoomConfig, schedule: Schedule, day: date, facts: DayFacts, d
     no_blend = (rule is not None and rule.action == LOOK) or someone
     bands: list[Band] = []
     for i, (start, end, period) in enumerate(spans):
-        nxt = _next_period(spans, i)
-        blend_minutes = 0 if no_blend or nxt is None else int(config.blend_minutes(period))
-        blend_from = max(start, end - blend_minutes) if blend_minutes else end
+        nxt, prev = _next_period(spans, i), _previous_period(spans, i)
+        length = _length(spans, i)
+        # Blends are centred on the changeover: the second half of the one from the
+        # period before (until ``in_until``), the first half of the one into the next
+        # (from ``out_from``). Each half is no more than half of the period it's in.
+        in_half = out_half = 0.0
+        if not no_blend and prev is not None:
+            in_half = min(config.blend_minutes(prev) / 2, length / 2)
+        if not no_blend and nxt is not None:
+            out_half = min(config.blend_minutes(period) / 2, length / 2)
+        in_until = start + round(in_half) if in_half else start
+        out_from = end - round(out_half) if out_half else end
         for seg_a, seg_b, visiting in segments:
             lo, hi = max(seg_a, start), min(seg_b, end)
             if hi <= lo:
                 continue
-            cuts = sorted({lo, hi, *(c for c in (blend_from, *house_cuts) if lo < c < hi)})
+            cuts = sorted({lo, hi, *(c for c in (in_until, out_from, *house_cuts) if lo < c < hi)})
             for a, b in zip(cuts, cuts[1:]):
                 track = DIM if facts.dim_at(schedule, day, a, dark) else NORMAL
                 source = _source(config, schedule, period, track, rule, someone, visiting)
                 if source is None or source.look.nothing:
                     continue
                 factor = facts.auto_dim if track != NORMAL and source.track == NORMAL else 1.0
-                common = dict(period=period, look=source.look, track=track, factor=factor, cap=cap,
-                              visit=visiting)
-                target, tfactor = None, 1.0
-                if a >= blend_from:
-                    # The room blends into the next period's look as it shows on the track it's on now
-                    # (not into the very same look: a period borrowing this one's, say).
-                    nsrc = _source(config, schedule, nxt, track, rule, someone, visiting)
-                    if nsrc is not None and not nsrc.look.nothing:
-                        tfactor = facts.auto_dim if track != NORMAL and nsrc.track == NORMAL else 1.0
-                        if (nsrc.look, tfactor) != (source.look, factor):
-                            target = nsrc
-                if target is not None:
-                    bands.append(Band(a, b, blend_to=target.look, blend_period=nxt, blend_factor=tfactor, **common))
-                else:
-                    bands.append(Band(a, b, **common))
+                common = dict(period=period, track=track, cap=cap, visit=visiting)
+
+                def other(name: str) -> tuple[LookSource, float] | None:
+                    """Another period's look as it shows on the track the room is on now,
+                    if it's one to blend with (not the very same look: a period borrowing
+                    this one's, say)."""
+                    src = _source(config, schedule, name, track, rule, someone, visiting)
+                    if src is None or src.look.nothing:
+                        return None
+                    f = facts.auto_dim if track != NORMAL and src.track == NORMAL else 1.0
+                    return None if (src.look, f) == (source.look, factor) else (src, f)
+
+                band = None
+                if a >= out_from and (o := other(nxt)) is not None:
+                    at = lambda m: 0.5 * (m - out_from) / (end - out_from)  # noqa: E731
+                    band = Band(a, b, look=source.look, factor=factor, blend_to=o[0].look, blend_period=nxt,
+                                blend_factor=o[1], blend_lo=at(a), blend_hi=at(b), **common)
+                elif b <= in_until and (o := other(prev)) is not None:
+                    at = lambda m: 0.5 + 0.5 * (m - start) / (in_until - start)  # noqa: E731
+                    band = Band(a, b, look=o[0].look, factor=o[1], blend_to=source.look, blend_period=period,
+                                blend_factor=factor, blend_lo=at(a), blend_hi=at(b), **common)
+                bands.append(band or Band(a, b, look=source.look, factor=factor, **common))
     return _merged(bands)
 
 
@@ -274,14 +312,16 @@ def _merged(bands: list[Band]) -> tuple[Band, ...]:
             last.look, last.track, last.factor, last.cap, last.visit, last.blend_to, last.blend_factor
         ) == (band.look, band.track, band.factor, band.cap, band.visit, band.blend_to, band.blend_factor)
         if same and band.blend_to is not None:
-            same = last.period == band.period and last.blend_period == band.blend_period  # one blend, cut in two
+            # One blend, cut in two (by a Dark Day starting, say).
+            same = (last.period, last.blend_period) == (band.period, band.blend_period) and abs(
+                last.blend_hi - band.blend_lo) < 1e-6
         if same:
             first = (last.period or "").split(" to ")[0]
             name = first if first == band.period else f"{first} to {band.period}"
             if last.start == 0 and band.end == DAY:
                 name = "All day"
             out[-1] = Band(last.start, band.end, name, last.look, last.track, last.factor, last.cap, last.visit,
-                           last.blend_to, last.blend_period, last.blend_factor)
+                           last.blend_to, last.blend_period, last.blend_factor, last.blend_lo, band.blend_hi)
         else:
             out.append(band)
     return tuple(out)
