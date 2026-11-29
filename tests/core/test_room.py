@@ -209,7 +209,8 @@ def test_restart_with_lights_on_is_manual():
 def test_period_change_while_lit_drifts_to_the_new_look():
     evening = Look({CEILING: LightTarget(True, 80, 2700)})
     overnight = Look({CEILING: LightTarget(True, 10, 2200)})
-    cfg = RoomConfig("Toilet", (CEILING,), (MOTION,), looks={"Evening": evening, "Overnight": overnight})
+    cfg = RoomConfig("Toilet", (CEILING,), (MOTION,), looks={"Evening": evening, "Overnight": overnight},
+                     blends={"Evening": 0})
     r = room(cfg)
     r.sensor(MOTION, True, at(28, 22, 59))
     d = r.period_changed("Overnight", at(28, 23))

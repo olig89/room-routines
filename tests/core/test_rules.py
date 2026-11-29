@@ -189,7 +189,8 @@ def test_a_brightness_limit_reads_a_scene():
 
 
 def test_a_rule_look_stops_blending():
-    config = landing(triggers=(), blends={"Day": 600}, period_starts={})
+    config = landing(triggers=(), blends={"Day": 600}, period_starts={},
+                     looks={"Morning": BRIGHT, "Evening": NIGHT, "Overnight": NIGHT})
     room = Room(config, default_schedule(), "Day", False, at("15:00"))
     assert room.blending(at("15:00")) is not None
     room.set_context(Rule(Condition(BEDTIME), LOOK, period="Overnight"), "bedtime", "", at("15:00"))

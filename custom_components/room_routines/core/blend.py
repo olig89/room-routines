@@ -1,8 +1,10 @@
 """Moving gradually from one period's look to the next.
 
-A room can blend into the next period over the last N minutes of a period:
-at a fraction ``f`` of the way through that window the lights sit ``f`` of the
-way from this period's look to the next one's. The integration sends a fresh
+A room blends from one period into the next over N minutes centred on the
+changeover: half before it, half after (no more than half of either period, so
+a short period isn't swallowed). At a fraction ``f`` of the way through that
+window the lights sit ``f`` of the way from the first period's look to the
+next one's: halfway at the changeover itself. The integration sends a fresh
 blended look every few minutes with a matching transition, so the change is
 too slow to notice.
 
@@ -12,16 +14,17 @@ Per light:
 - both set a colour temperature: it moves in mireds (even to the eye);
 - both set a colour: it moves through RGB;
 - on in this look, off in the next: it dims towards the minimum and goes off
-  when the next period starts;
+  when the blend ends;
 - anything else (a light at its last brightness, off then on, one look with a
   colour and the other a white) can't be blended: it keeps this period's
-  setting and changes when the next period starts, as without blending.
+  setting and changes at the changeover, as without blending.
 
 A "do nothing" look, or a scene the integration can't read, can't be blended
 at all: such a room just changes when the period does.
 
-A light set by hand (``blend_held``) moves the same way, from how it was set
-to the next look. It needs a number to move from and to: a light off, at an
+A light set by hand (``blend_held``) moves the same way over the first half,
+from how it was set to where the room's look is at the changeover, when it is
+let go and carries on with the room. It needs a number to move from and to: a light off, at an
 unknown brightness, or set to a colour where the next look has a white (or the
 other way round) stays as set and changes when the next period starts.
 """
@@ -66,11 +69,19 @@ def blendable(look: Look) -> bool:
 
 
 def blend(a: Look, b: Look, f: float) -> Look:
-    """The look ``f`` (0..1) of the way from ``a`` to ``b``. Lights only in ``b`` wait."""
+    """The look ``f`` (0..1) of the way from ``a`` to ``b``. A light that can't move
+    gradually (or is only in ``b``) keeps ``a``'s setting until the changeover
+    (``f`` 0.5), then takes ``b``'s."""
     f = min(1.0, max(0.0, f))
     if not (blendable(a) and blendable(b)) or f == 0.0:
         return a
-    return replace(a, lights={light: _target(t, b.lights.get(light), f) for light, t in a.lights.items()})
+    lights = {light: _target(t, b.lights.get(light), f) for light, t in a.lights.items()}
+    if f >= 0.5:
+        for light, t in b.lights.items():
+            here = a.lights.get(light)
+            if here is None or (here != t and _target(here, t, 1.0) == here):
+                lights[light] = t  # past the changeover: what can't blend has changed
+    return replace(a, lights=lights)
 
 
 def blend_held(a: LightTarget, b: LightTarget | None, f: float) -> LightTarget | None:
@@ -86,12 +97,19 @@ def blend_held(a: LightTarget, b: LightTarget | None, f: float) -> LightTarget |
     return _target(a, b, min(1.0, max(0.0, f)))
 
 
-def fraction(now: datetime, next_start: datetime, minutes: float) -> float | None:
-    """How far through the blend window ``now`` is, or None if outside it."""
-    if minutes <= 0:
-        return None
-    window = timedelta(minutes=minutes)
-    start = next_start - window
-    if now < start or now >= next_start:
-        return None
-    return (now - start) / window
+def halves(minutes: float, before: timedelta, after: timedelta) -> tuple[timedelta, timedelta]:
+    """How long a blend of ``minutes`` runs before and after the changeover: half
+    each, but no more than half of the period on either side (``before``/``after``
+    are those periods' lengths)."""
+    half = timedelta(minutes=max(0.0, minutes)) / 2
+    return min(half, before / 2), min(half, after / 2)
+
+
+def fraction(now: datetime, changeover: datetime, before: timedelta, after: timedelta) -> float | None:
+    """How far through a blend running ``before`` the changeover to ``after`` it
+    ``now`` is (0.5 at the changeover), or None if outside it."""
+    if before > timedelta(0) and changeover - before <= now < changeover:
+        return 0.5 * ((now - (changeover - before)) / before)
+    if after > timedelta(0) and changeover <= now < changeover + after:
+        return 0.5 + 0.5 * ((now - changeover) / after)
+    return None

@@ -71,22 +71,27 @@ async def test_the_action_starts_the_routine_and_the_room_follows_the_day(hass, 
     assert lights.of("turn_on")[-1] == {
         "entity_id": PLAY, "brightness_pct": 40, "color_temp_kelvin": 5000,
     }
-    # 15:30 is halfway through the 13:00-18:00 blend.
-    await at(hass, freezer, "2026-09-28 12:30:00+00:00")
+    # 16:45 is a quarter of the way through the five hours centred on 18:00 (15:30-20:30).
+    await at(hass, freezer, "2026-09-28 13:45:00+00:00")
     last = lights.of("turn_on")[-1]
-    assert last["brightness_pct"] == pytest.approx(22.5)
+    assert last["brightness_pct"] == pytest.approx(31.2, abs=0.1)
     assert last["transition"] == 120
-    assert 2900 < last["color_temp_kelvin"] < 3200
+    assert 3700 < last["color_temp_kelvin"] < 3900
     # 17:30: the house is in its Evening, the office isn't yet.
     await at(hass, freezer, "2026-09-28 14:30:00+00:00")
     assert room(hass).period == "Day"
-    # 18:00: the office's own Evening.
+    # 18:00: the office's own Evening, half way through the blend.
     await at(hass, freezer, "2026-09-28 15:00:01+00:00")
     assert room(hass).period == "Evening"
-    assert lights.of("turn_on")[-1] == {
-        "entity_id": PLAY, "brightness_pct": 5, "color_temp_kelvin": 2200, "transition": 90,
-    }
+    last = lights.of("turn_on")[-1]
+    assert last["brightness_pct"] == pytest.approx(22.5, abs=0.1) and last["transition"] == 90
     assert "Evening" in hass.states.get(STATUS).attributes["reason"]
+    # The blend carries on, and ends on the Evening look at 20:30.
+    await at(hass, freezer, "2026-09-28 16:00:00+00:00")
+    await at(hass, freezer, "2026-09-28 17:31:00+00:00")
+    assert lights.of("turn_on")[-1] == {
+        "entity_id": PLAY, "brightness_pct": 5, "color_temp_kelvin": 2200, "transition": 120,
+    }
 
 
 async def test_a_hand_change_pauses_the_routine_until_the_lights_go_off(hass, lights, freezer):
@@ -212,9 +217,9 @@ async def test_a_running_routine_carries_on_after_a_restart(hass, lights, freeze
     assert r.state.value == "owned", r.last.reason
     assert r.last.reason.startswith("picked up again after a restart")
     assert hass.states.get(STATUS).attributes["layer"] == "ambient"
-    # It follows the day again: at 15:30 it's blending.
-    await at(hass, freezer, "2026-09-28 12:30:00+00:00")
-    assert lights.of("turn_on")[-1]["brightness_pct"] == pytest.approx(22.5)
+    # It follows the day again: at 16:45 it's blending.
+    await at(hass, freezer, "2026-09-28 13:45:00+00:00")
+    assert lights.of("turn_on")[-1]["brightness_pct"] == pytest.approx(31.2, abs=0.1)
 
 
 async def test_lights_on_by_hand_before_a_restart_stay_left_alone(hass, lights, freezer):
@@ -440,11 +445,12 @@ async def test_a_light_set_by_hand_blends_into_the_next_period_from_how_it_was_s
     })
     await hass.async_block_till_done()
     assert "blending into it" in hass.states.get(STATUS).attributes["reason"]
-    # 15:30 is halfway through the 13:00-18:00 blend: halfway from 80 % to 5 %.
-    await at(hass, freezer, "2026-09-28 12:30:00+00:00")
+    # 16:45 is halfway from 15:30 to the changeover at 18:00: halfway from 80 % to where the
+    # room's look is at the changeover (22.5 %).
+    await at(hass, freezer, "2026-09-28 13:45:00+00:00")
     last = lights.of("turn_on")[-1]
-    assert last["brightness_pct"] == pytest.approx(42.5) and last["transition"] == 120
-    assert 2500 < last["color_temp_kelvin"] < 2600
+    assert last["brightness_pct"] == pytest.approx(51.25, abs=0.1) and last["transition"] == 120
+    assert 3000 <= last["color_temp_kelvin"] < 3060
     await at(hass, freezer, "2026-09-28 15:00:01+00:00")
     assert room(hass).hand == {}  # the office's Evening takes it back
 
@@ -469,11 +475,11 @@ async def test_reports_during_a_blend_transition_are_not_hand_changes(hass, ligh
     await hass.async_block_till_done()
     hass.states.async_set(PLAY, "on", {"brightness": 102, "supported_features": LightEntityFeature.TRANSITION})
     await hass.async_block_till_done()
-    await at(hass, freezer, "2026-09-28 12:30:00+00:00")  # a blend step: 40 % -> 22.5 % over 120 s
+    await at(hass, freezer, "2026-09-28 13:45:00+00:00")  # a blend step: 40 % -> 31.2 % over 120 s
     assert lights.of("turn_on")[-1]["transition"] == 120
-    for second, level in ((30, 90), (60, 80), (100, 64)):  # 35 %, 31 %, 25 %
-        await at(hass, freezer, f"2026-09-28 12:30:{second % 60:02d}+00:00" if second < 60
-                 else f"2026-09-28 12:31:{second - 60:02d}+00:00")
+    for second, level in ((30, 95), (60, 88), (100, 82)):  # 37 %, 34.5 %, 32 %
+        await at(hass, freezer, f"2026-09-28 13:45:{second % 60:02d}+00:00" if second < 60
+                 else f"2026-09-28 13:46:{second - 60:02d}+00:00")
         hass.states.async_set(PLAY, "on", {"brightness": level, "supported_features": LightEntityFeature.TRANSITION})
         await hass.async_block_till_done()
         assert not room(hass).paused and PLAY not in room(hass).hand

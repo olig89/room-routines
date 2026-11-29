@@ -5,7 +5,7 @@ from datetime import date, time, timedelta
 
 import pytest
 
-from custom_components.room_routines.core.blend import blend, fraction
+from custom_components.room_routines.core.blend import blend, fraction, halves
 from custom_components.room_routines.core.looks import NOTHING, ON, LightTarget, Look
 from custom_components.room_routines.core.periods import default_schedule
 from custom_components.room_routines.core.room import (
@@ -67,18 +67,31 @@ def test_blend_moves_brightness_in_a_line_and_white_in_mireds():
 
 def test_what_cannot_blend_waits_for_the_period_change():
     last = Look({A: ON})
-    assert blend(last, DARK, 0.5) == last  # last brightness: no number to move
+    assert blend(last, DARK, 0.4) == last  # last brightness: no number to move (it switches at the changeover)
     assert blend(FOCUS, NOTHING, 0.5) == FOCUS
     going_off = blend(FOCUS, Look({A: LightTarget(False), B: LightTarget(False)}), 0.5)
     assert going_off.lights[A].on and going_off.lights[A].brightness_pct == pytest.approx(18.5)
 
 
-def test_fraction_is_only_inside_the_window():
-    nxt = at(5, 18)
-    assert fraction(at(5, 12, 59), nxt, 300) is None
-    assert fraction(at(5, 15, 30), nxt, 300) == pytest.approx(0.5)
-    assert fraction(at(5, 18), nxt, 300) is None
-    assert fraction(at(5, 15), nxt, 0) is None
+def test_a_blend_is_centred_on_the_changeover():
+    co = at(5, 18)
+    before, after = halves(300, timedelta(hours=9), timedelta(hours=5))
+    assert (before, after) == (timedelta(minutes=150), timedelta(minutes=150))
+    assert fraction(at(5, 15, 29), co, before, after) is None
+    assert fraction(at(5, 16, 45), co, before, after) == pytest.approx(0.25)
+    assert fraction(co, co, before, after) == pytest.approx(0.5)
+    assert fraction(at(5, 19, 15), co, before, after) == pytest.approx(0.75)
+    assert fraction(at(5, 20, 30), co, before, after) is None
+    assert fraction(at(5, 17), co, *halves(0, timedelta(hours=9), timedelta(hours=5))) is None
+    # No more than half of either period: next to a 40-minute period, 20 minutes on its side.
+    assert halves(60, timedelta(minutes=40), timedelta(hours=2)) == (timedelta(minutes=20), timedelta(minutes=30))
+
+
+def test_what_cannot_blend_changes_at_the_changeover():
+    last = Look({A: ON, B: LightTarget(False)})
+    nxt = Look({A: LightTarget(True, 5, 2200), B: LightTarget(True, 2, 2200)})
+    assert blend(last, nxt, 0.4) == last
+    assert blend(last, nxt, 0.5).lights == nxt.lights  # last brightness and off-then-on: both switch
 
 
 # ---- a room's own times ------------------------------------------------------
@@ -108,23 +121,30 @@ def test_start_runs_the_routine_and_a_room_without_sensors_never_counts_down():
 def test_blending_through_the_afternoon_then_the_evening_look():
     r = room(office(), "Day", at(5, 9))
     r.start(at(5, 9), "button")
-    assert r.blend_tick(at(5, 12, 0)).actions == ()  # before 13:00
-    d = r.blend_tick(at(5, 15, 30))
+    # Five hours centred on 18:00: 15:30-20:30.
+    assert r.blend_tick(at(5, 15, 0)).actions == ()  # before 15:30
+    d = r.blend_tick(at(5, 16, 45))
     [apply] = d.actions
     assert apply.transition == BLEND_STEP
-    assert apply.look.lights[A].brightness_pct == pytest.approx(20.5)
-    assert "blending into Evening (50 %)" in d.reason
-    assert r.blend_tick(at(5, 15, 30)).actions == ()  # same look: nothing re-sent
+    assert apply.look.lights[A].brightness_pct == pytest.approx(28.2)
+    assert "Day look, blending into Evening (25 %)" in d.reason
+    assert r.blend_tick(at(5, 16, 45)).actions == ()  # same look: nothing re-sent
     d = r.period_changed("Evening", at(5, 18))
     [apply] = d.actions
-    assert apply.look == DARK
+    assert apply.look.lights[A].brightness_pct == pytest.approx(20.5)  # half way at the changeover
+    d = r.blend_tick(at(5, 19, 15))
+    assert d.actions[0].look.lights[A].brightness_pct == pytest.approx(12.8)
+    assert "Day look, blending into Evening (75 %)" in d.reason
+    d = r.blend_tick(at(5, 20, 31))
+    assert d.actions[0].look == DARK and "blend done" in d.reason
+    assert r.blend_tick(at(5, 20, 33)).actions == ()
 
 
 def test_switching_on_mid_blend_starts_at_the_blended_look():
     r = room(office(), "Day", at(5, 14))
-    d = r.start(at(5, 15, 30), "button")
+    d = r.start(at(5, 16, 45), "button")
     [apply] = d.actions
-    assert apply.look.lights[A].brightness_pct == pytest.approx(20.5)
+    assert apply.look.lights[A].brightness_pct == pytest.approx(28.2)
 
 
 def test_a_hand_change_pauses_following_until_the_lights_go_off():
@@ -137,7 +157,7 @@ def test_a_hand_change_pauses_following_until_the_lights_go_off():
     assert r.period_changed("Evening", at(5, 18)).actions == ()
     r.lights(False, own=False, now=at(5, 19))
     assert r.state is State.IDLE and not r.paused
-    d = r.start(at(5, 20), "button")
+    d = r.start(at(5, 21), "button")  # after the blend
     assert d.actions[0].look == DARK
 
 
@@ -177,10 +197,10 @@ def test_blending_a_scene_look_needs_the_scene_read():
     cfg = office(looks={"Morning": Look(scene="scene.focus"), "Evening": DARK})
     r = room(cfg, "Day", at(5, 9))
     r.start(at(5, 9), "button")
-    assert r.blend_tick(at(5, 15, 30)).actions == ()  # can't read the scene
+    assert r.blend_tick(at(5, 16, 45)).actions == ()  # can't read the scene
     r.scene_reader = lambda scene: dict(FOCUS.lights) if scene == "scene.focus" else None
-    [apply] = r.blend_tick(at(5, 15, 30)).actions
-    assert apply.look.lights[A].brightness_pct == pytest.approx(20.5)
+    [apply] = r.blend_tick(at(5, 16, 45)).actions
+    assert apply.look.lights[A].brightness_pct == pytest.approx(28.2)
 
 
 # ---- timers -------------------------------------------------------------------
@@ -215,3 +235,43 @@ def test_config_checks():
         office(blends={"Day": -5})
     assert not office().has_sensors
     assert timedelta(minutes=2) == BLEND_STEP
+
+
+# ---- blending by default -----------------------------------------------------
+
+
+def test_a_period_without_blend_minutes_blends_over_the_default_thirty():
+    r = room(office(blends={}), "Day", at(5, 9))
+    r.start(at(5, 9), "button")
+    assert r.blend_tick(at(5, 17, 44)).actions == ()  # before 17:45
+    d = r.blend_tick(at(5, 17, 52, 30))
+    [apply] = d.actions
+    assert apply.look.lights[A].brightness_pct == pytest.approx(28.2)
+    assert "blending into Evening (25 %)" in d.reason
+
+
+def test_zero_blend_minutes_switches_blending_off():
+    r = room(office(blends={"Day": 0}), "Day", at(5, 9))
+    r.start(at(5, 9), "button")
+    assert r.blend_tick(at(5, 17, 55)).actions == ()
+    assert r.blending(at(5, 17, 55)) is None
+    assert r.period_changed("Evening", at(5, 18)).actions[0].look == DARK
+
+
+def test_no_blend_into_the_very_same_look():
+    # Day has no look of its own: it borrows Morning's, so there's nothing to blend.
+    r = room(office(blends={}), "Morning", at(5, 8))
+    r.start(at(5, 8), "button")
+    assert r.blending(at(5, 8, 55)) is None
+    assert r.blend_tick(at(5, 8, 55)).actions == ()
+
+
+def test_a_short_period_gives_a_blend_no_more_than_half_of_itself():
+    config = office(looks={"Morning": FOCUS, "Day": DARK, "Evening": FOCUS}, blends={"Morning": 30},
+                    period_starts={"Morning": time(8, 50), "Evening": time(18, 0)})
+    r = room(config, "Morning", at(5, 8, 50))
+    r.start(at(5, 8, 50), "button")
+    assert r.blend_tick(at(5, 8, 54)).actions == ()  # Morning is ten minutes: its blend starts at 8:55
+    d = r.blend_tick(at(5, 8, 57, 30))
+    [apply] = d.actions
+    assert apply.look.lights[A].brightness_pct == pytest.approx(28.2)

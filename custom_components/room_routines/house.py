@@ -215,8 +215,8 @@ class RoomRunner:
             self._unsubs.append(async_track_state_change_event(self.hass, sensors, self._on_sensor))
         if self.config.period_starts:
             self._schedule_own_period()
-        if self.config.blends:
-            self._unsubs.append(async_track_time_interval(self.hass, self._blend_tick, BLEND_STEP))
+        # Periods blend by default, so every room is moved on while one does.
+        self._unsubs.append(async_track_time_interval(self.hass, self._blend_tick, BLEND_STEP))
         for timer in self.config.timers:
             self._unsubs.append(
                 async_track_time_change(
@@ -682,14 +682,14 @@ class RoomRunner:
         self._run(self.room.period_changed(period, dt_util.now()))
 
     @callback
-    def track_changed(self, track: str) -> None:
+    def track_changed(self, track: str, by_hand: bool = False) -> None:
         if self.room is None:
             return
         if self.mode == MODE_OFF:
             self.room.track = track
             self._notify()
             return
-        self._run(self.room.track_changed(track, dt_util.now()))
+        self._run(self.room.track_changed(track, dt_util.now(), by_hand))
 
     @callback
     def stealth_changed(self, on: bool) -> None:
@@ -1484,16 +1484,16 @@ class House:
         else:
             self._announce()  # the reading shown moves on
 
-    def _set_track(self) -> None:
+    def _set_track(self, by_hand: bool = False) -> None:
         for runner in self.rooms.values():
-            runner.track_changed(self.track)
+            runner.track_changed(self.track, by_hand)
         self._announce()
 
     @callback
     def override_track(self, track: str) -> None:
         """Chosen by hand: holds until the next period starts."""
         if self.chooser.choose(track, dt_util.now()):
-            self._set_track()
+            self._set_track(by_hand=True)
         else:
             self._announce()
 

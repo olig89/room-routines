@@ -194,7 +194,8 @@ def test_a_signal_released_from_a_hand_held_light_goes_back_to_how_it_was():
 
 
 # ---- held lights that blend into the next period ------------------------------
-# Day borrows Morning's FOCUS; blending over the last hour, 16:00-17:00.
+# Day borrows Morning's FOCUS; an hour's blend centred on 17:00, 16:30-17:30. Held lights
+# move over the first half, to where the room's look is at the changeover, and are let go.
 
 DINNER = LightTarget(True, 80, 3000)
 
@@ -212,17 +213,22 @@ def test_a_held_light_waits_then_blends_from_how_it_was_set_into_the_next_look()
     room = started(kitchen())
     d = room.lights(True, own=False, now=at(5, 11), light=A, state=DINNER)
     assert "until the next period, blending into it" in d.reason
-    assert room.blend_tick(at(5, 15, 30)).actions == ()  # the window isn't open yet
-    d = room.blend_tick(at(5, 16, 30))
+    assert room.blend_tick(at(5, 16, 15)).actions == ()  # the window isn't open yet
+    d = room.blend_tick(at(5, 16, 45))
     routine, held = applied(d)
     assert set(routine.look.lights) == {B}  # the routine blends its own light
-    assert held.look.lights[A].brightness_pct == pytest.approx(42.5)  # half way from 80 to 5
-    assert held.look.lights[A].color_temp_kelvin == 2538  # half way in mireds from 3000 to 2200
+    # Half way from 80 % 3000 K to the room's look at the changeover (20.5 %, 3056 K).
+    assert held.look.lights[A].brightness_pct == pytest.approx(50.2)
+    assert held.look.lights[A].color_temp_kelvin == 3028
     assert held.transition == timedelta(minutes=2)
-    assert "1 light set by hand blending into Evening (50 %)" in d.reason
-    assert room.blend_tick(at(5, 16, 30)).actions == ()  # nothing new to send
+    assert "1 light set by hand blending into Evening (25 %)" in d.reason
+    assert room.blend_tick(at(5, 16, 45)).actions == ()  # nothing new to send
     d = room.period_changed("Evening", at(5, 17))
-    assert room.hand == {} and applied(d)[0].look == DARK  # let go at the period start
+    assert room.hand == {}  # let go at the changeover, half way through the room's blend
+    assert applied(d)[0].look.lights[A].brightness_pct == pytest.approx(20.5)
+    room.blend_tick(at(5, 17, 15))
+    d = room.blend_tick(at(5, 17, 31))
+    assert applied(d)[0].look == DARK and "blend done" in d.reason  # and ends on the Evening look
 
 
 def test_a_hand_set_scene_with_a_light_on_dims_and_goes_off_when_the_next_look_has_it_off():
@@ -231,30 +237,34 @@ def test_a_hand_set_scene_with_a_light_on_dims_and_goes_off_when_the_next_look_h
     room.lights(True, own=False, now=at(5, 11), light=A, state=DINNER)
     room.lights(True, own=False, now=at(5, 11), light=B, state=LightTarget(True, 60, 2700))
     assert room.paused  # the whole scene is held, as when it's picked by hand
-    d = room.blend_tick(at(5, 16, 30))
+    d = room.blend_tick(at(5, 16, 45))
     [held] = applied(d)  # paused: only the held lights move
-    assert held.look.lights[A] == LightTarget(True, 40.5, 3000)  # towards the minimum, colour kept
-    assert held.look.lights[B] == LightTarget(True, 31.0, 2424)
+    # Towards where the room is at the changeover: A dimming on its way off (18.5 %).
+    assert held.look.lights[A] == LightTarget(True, 49.2, 3750)
+    assert held.look.lights[B] == LightTarget(True, 35.0, 2859)
     d = room.blend_tick(at(5, 16, 59))
-    assert held_look(d)[A].brightness_pct == pytest.approx(2.3)
+    assert held_look(d)[A].brightness_pct == pytest.approx(20.5)
     d = room.period_changed("Evening", at(5, 17))
     [look] = applied(d)
-    assert look.look.lights[A] == LightTarget(False) and look.transition == timedelta(seconds=90)
+    assert look.look.lights[A] == LightTarget(True, 18.5, 5000) and look.transition == timedelta(seconds=90)
+    room.blend_tick(at(5, 17, 15))
+    [look] = applied(room.blend_tick(at(5, 17, 31)))
+    assert look.look.lights[A] == LightTarget(False)  # off when the blend ends
 
 
 def test_a_light_set_during_the_window_starts_from_there_without_jumping():
     room = started(kitchen())
-    room.lights(True, own=False, now=at(5, 16, 30), light=A, state=DINNER)
-    assert held_look(room.blend_tick(at(5, 16, 30)))[A] == DINNER
-    d = room.blend_tick(at(5, 16, 45))  # half of what's left of the window
-    assert held_look(d)[A].brightness_pct == pytest.approx(42.5)
+    room.lights(True, own=False, now=at(5, 16, 45), light=A, state=DINNER)
+    assert held_look(room.blend_tick(at(5, 16, 45)))[A] == DINNER
+    d = room.blend_tick(at(5, 16, 52, 30))  # half of what's left before the changeover
+    assert held_look(d)[A].brightness_pct == pytest.approx(50.2)
 
 
 def test_the_latest_report_of_a_hand_change_is_the_one_blended_from():
     room = started(kitchen())
     room.lights(True, own=False, now=at(5, 11), light=A, state=LightTarget(True, 30, 3000))
     room.lights(True, own=False, now=at(5, 11, 0, 2), light=A, state=DINNER)  # the scene's transition settles
-    assert held_look(room.blend_tick(at(5, 16, 30)))[A].brightness_pct == pytest.approx(42.5)
+    assert held_look(room.blend_tick(at(5, 16, 45)))[A].brightness_pct == pytest.approx(50.2)
 
 
 @pytest.mark.parametrize("state", [
@@ -266,16 +276,16 @@ def test_the_latest_report_of_a_hand_change_is_the_one_blended_from():
 def test_a_held_light_that_cant_blend_waits_for_the_period_start(state):
     room = started(kitchen())
     room.lights(True, own=False, now=at(5, 11), light=A, state=state)
-    d = room.blend_tick(at(5, 16, 30))
+    d = room.blend_tick(at(5, 16, 45))
     assert all(A not in a.look.lights for a in applied(d))
     d = room.period_changed("Evening", at(5, 17))
-    assert room.hand == {} and applied(d)[0].look == DARK
+    assert room.hand == {} and applied(d)[0].look.lights[A].brightness_pct == pytest.approx(20.5)
 
 
 def test_without_a_blend_for_the_period_it_holds_until_the_routine_moves_on():
-    room = started(kitchen(blends={}))
+    room = started(kitchen(blends={"Day": 0}))
     room.lights(True, own=False, now=at(5, 11), light=A, state=DINNER)
-    assert room.blend_tick(at(5, 16, 30)).actions == ()
+    assert room.blend_tick(at(5, 16, 45)).actions == ()
     d = room.period_changed("Evening", at(5, 17))
     assert room.hand == {} and applied(d)[0].look == DARK
 
@@ -310,7 +320,7 @@ def test_how_a_held_light_was_set_survives_a_restart():
     assert memory["hand_set"][A]["at"] == at(5, 11).isoformat()
     after = Room(kitchen(), default_schedule(), "Day", True, at(5, 16))
     after.restore(at(5, 10), False, at(5, 16), True, False, {A: None}, {A: (DINNER, at(5, 11))})
-    assert held_look(after.blend_tick(at(5, 16, 30)))[A].brightness_pct == pytest.approx(42.5)
+    assert held_look(after.blend_tick(at(5, 16, 45)))[A].brightness_pct == pytest.approx(50.2)
 
 
 # ---- a sensor that ends a visit -----------------------------------------------
