@@ -155,3 +155,23 @@ async def test_get_rooms_and_the_rooms_changed_event(hass, lights):
     assert len(events) == 2
     rooms = await hass.services.async_call(DOMAIN, "get_rooms", {}, blocking=True, return_response=True)
     assert rooms == {"rooms": {}, "holds": {}}
+
+
+def flashes(lights) -> int:
+    return sum(1 for call in lights.of("turn_on") if call.get("flash"))
+
+
+async def test_a_replace_flashes_only_when_its_lights_or_looks_change(hass, lights):
+    await setup(hass, "off")
+    await start(hass, flash=True, lights={PLAY: GREEN, IRIS: GREEN})
+    assert flashes(lights) == 2
+    await start(hass, flash=True, lights={PLAY: GREEN, IRIS: GREEN})  # nothing changed
+    assert flashes(lights) == 2
+    await start(hass, flash=True, name="Needs you", lights={PLAY: GREEN, IRIS: GREEN})  # only the name
+    assert flashes(lights) == 2
+    red = {"rgb_color": [255, 0, 0], "brightness_pct": 100}
+    await start(hass, flash=True, lights={PLAY: red, IRIS: red})  # Running -> Needs you
+    assert flashes(lights) == 4 and lights.of("turn_on")[-1]["flash"] == "short"
+    await start(hass, lights={IRIS: red})  # shrinking, without flash
+    assert flashes(lights) == 4
+    assert lights.of("turn_off")[-1]["entity_id"] == PLAY  # back to how it was
