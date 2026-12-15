@@ -1815,9 +1815,12 @@ class House:
         self._prune_hold_log(now)
         self._save_rooms()
         touched = set(lights) | set(old["lights"] if old else ())
+        # Flash (if asked) when the hold starts, or when its lights or looks change;
+        # a change of name or effect alone doesn't.
+        flash_now = row["flash"] and (old is None or old["lights"] != row["lights"])
         for runner in self.rooms.values():
             if touched & set(runner.config.lights):
-                runner.holds_changed(flash=old is None)  # a change of look doesn't flash again
+                runner.holds_changed(flash=flash_now)
         self._announce()
         return self._held_by_room(source)
 

@@ -29,6 +29,11 @@ data:
 - Calling it again with the same `source` replaces that hold: new looks are applied, lights it no
   longer names go back. A repeat with nothing changed does nothing (no flash, no command), so a
   caller can safely re-send its state on every change or after its own restart.
+- Flash rule (pinned 15 Dec for Glance Glow): with `flash: true` a hold flashes when it starts and
+  when a replace changes its lights or looks (Running → Needs you). A replace with nothing
+  changed never flashes, and a call without `flash` (shrinking to fewer lights, say) never does.
+  A change of name or effect alone doesn't flash. Ending a hold, by `inform_end` or from the
+  page, fires no event.
 - The lights may be in several rooms: each room takes its own. A light listed in two rooms is
   held in both, so neither routine touches it; the look is sent once.
 - **Refused, nothing applied**, with a clear error, if any light is in no Room Routines room ("…

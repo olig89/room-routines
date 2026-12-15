@@ -232,7 +232,10 @@ data:
   switched off by hand meanwhile, it stays off.
 - Calling `inform_start` again with the same `source` changes the hold (lights it
   no longer names go back); a repeat with nothing new does nothing, so re-sending
-  your state is safe. It flashes only when the hold starts.
+  your state is safe. With `flash: true` it flashes when the hold starts and
+  when a later call changes its lights or looks; a repeat with nothing changed
+  never flashes, and a call without `flash` never does. Ending a hold (by its
+  source or from the page) fires no event.
 - **Priority:** the room's own Informs first, then holds (the first started
   keeps a light). A room can rank holds above some of its Informs (its settings,
   or drag the lane on the Timeline).
