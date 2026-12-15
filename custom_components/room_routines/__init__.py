@@ -13,7 +13,9 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, EVENT_HOMEASSISTANT_STARTED, Platform
-from homeassistant.core import CALLBACK_TYPE, CoreState, Event, HomeAssistant, ServiceCall, callback
+from homeassistant.core import (
+    CALLBACK_TYPE, CoreState, Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback,
+)
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv, device_registry as dr
@@ -26,16 +28,21 @@ from .const import (
     DOMAIN,
     NAME,
     PANEL_COMPONENT,
+    EVENT_ROOMS_CHANGED,
     PANEL_URL,
+    SERVICE_GET_ROOMS,
+    SERVICE_INFORM_END,
+    SERVICE_INFORM_START,
     SERVICE_SET_LOOK,
     SERVICE_SWITCH_OFF,
     SERVICE_SWITCH_ON,
     STATIC_URL,
     clean_options,
 )
+from .core.looks import LightTarget
 from .core.serial import look_to
 from .core.tracks import NORMAL, TRACKS
-from .house import House, capture, room_of
+from .house import House, _houses, capture, room_of
 from .settings import LOOK_KEYS, add_area_rooms
 from .websocket import async_register_websocket
 
@@ -58,6 +65,35 @@ SET_LOOK_SCHEMA = vol.Schema(
         vol.Optional("scene"): cv.entity_domain("scene"),
     }
 )
+
+# A light's look while another integration holds it (the keys of a stored Inform).
+HOLD_LOOK_SCHEMA = vol.Schema(
+    {
+        vol.Optional("on", default=True): cv.boolean,
+        vol.Optional("brightness_pct"): vol.All(vol.Coerce(float), vol.Range(min=0, max=100)),
+        vol.Optional("color_temp_kelvin"): vol.All(vol.Coerce(int), vol.Range(min=1000, max=20000)),
+        vol.Optional("rgb_color"): vol.All(vol.ExactSequence((cv.byte, cv.byte, cv.byte)), vol.Coerce(tuple)),
+    }
+)
+SOURCE_SCHEMA = vol.All(cv.string, vol.Strip, vol.Length(min=1, max=200))
+INFORM_START_SCHEMA = vol.Schema(
+    {
+        vol.Required("source"): SOURCE_SCHEMA,
+        vol.Optional("name"): cv.string,
+        vol.Required("lights"): vol.All({cv.entity_id: vol.Any(None, HOLD_LOOK_SCHEMA)}, vol.Length(min=1)),
+        vol.Optional("flash", default=False): cv.boolean,
+        vol.Optional("effect"): vol.Any(None, cv.string),
+    }
+)
+INFORM_END_SCHEMA = vol.Schema({vol.Required("source"): SOURCE_SCHEMA})
+
+
+def _hold_target(look: dict[str, Any] | None) -> LightTarget:
+    look = HOLD_LOOK_SCHEMA(look or {})
+    return LightTarget(
+        bool(look["on"]), look.get("brightness_pct"), look.get("color_temp_kelvin"), look.get("rgb_color"),
+    )
+
 
 async def _async_register_panel(hass: HomeAssistant) -> None:
     """Sidebar page. Skipped quietly where the frontend isn't loaded (tests)."""
@@ -142,6 +178,54 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     schema = vol.Schema({vol.Required(ATTR_ENTITY_ID): cv.entity_ids})
     hass.services.async_register(DOMAIN, SERVICE_SWITCH_ON, switch_on, schema=schema)
     hass.services.async_register(DOMAIN, SERVICE_SWITCH_OFF, switch_off, schema=schema)
+
+    # -- for other integrations: hold room lights like an Inform, and read the rooms --
+
+    def _house() -> House:
+        houses = _houses(hass)
+        if not houses:
+            raise ServiceValidationError("Room Routines isn't set up (or is reloading)")
+        return houses[0]
+
+    async def inform_start(call: ServiceCall) -> ServiceResponse:
+        house = _house()
+        lights = {light: _hold_target(look) for light, look in call.data["lights"].items()}
+        nowhere, circuits = [], []
+        for light in lights:
+            rooms, powering = house.holdable(light)
+            if not rooms:
+                (circuits if powering else nowhere).append(light)
+        if nowhere:
+            raise ServiceValidationError(
+                f"{', '.join(sorted(nowhere))} {'is' if len(nowhere) == 1 else 'are'} in no Room Routines "
+                "room: switch it directly"
+            )
+        if circuits:
+            raise ServiceValidationError(
+                f"{', '.join(sorted(circuits))} only powers a room's lights: it can't be held"
+            )
+        taken = house.start_hold(
+            call.data["source"], call.data.get("name"), lights, call.data["flash"], call.data.get("effect"),
+        )
+        return {"rooms": taken} if call.return_response else None
+
+    async def inform_end(call: ServiceCall) -> None:
+        _house().end_hold(call.data["source"])
+
+    async def get_rooms(call: ServiceCall) -> ServiceResponse:
+        houses = _houses(hass)
+        if not houses:
+            return {"rooms": {}, "holds": {}}
+        return {"rooms": houses[0].room_lights(), "holds": houses[0].hold_status()}
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_INFORM_START, inform_start, schema=INFORM_START_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(DOMAIN, SERVICE_INFORM_END, inform_end, schema=INFORM_END_SCHEMA)
+    hass.services.async_register(
+        DOMAIN, SERVICE_GET_ROOMS, get_rooms, schema=vol.Schema({}), supports_response=SupportsResponse.ONLY,
+    )
     return True
 
 
@@ -223,6 +307,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: RoomRoutinesConfigEntry)
         entry.async_on_unload(_cancel)
     await _async_register_panel(hass)
     async_dispatcher_send(hass, ANY_SIGNAL)
+    hass.bus.async_fire(EVENT_ROOMS_CHANGED)  # other integrations read the rooms again
     return True
 
 
@@ -237,6 +322,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: RoomRoutinesConfigEntry
     # Write what each room is doing now, so a reload carries on where it was.
     await entry.runtime_data.async_save_rooms()
     async_dispatcher_send(hass, ANY_SIGNAL)
+    if unloaded:
+        entry.runtime_data = None  # get_rooms finds no rooms until it's set up again
+        hass.bus.async_fire(EVENT_ROOMS_CHANGED)
     return unloaded
 
 

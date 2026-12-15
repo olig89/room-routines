@@ -10,6 +10,11 @@ shows even when the room is off. When it ends, the light goes back to what the
 room is doing, or, if the room isn't doing anything with it, to how it was
 before the signal took it. The first signal in the room's list wins a light
 that two want at once.
+
+Another integration can hold lights the same way (a *hold*, see
+``room_routines.inform_start``): a signal with a ``source`` and no condition, true
+until its source ends it. Holds come after the room's own signals, unless the room
+puts them higher (``externals_at``); between holds, the first started wins.
 """
 
 from __future__ import annotations
@@ -25,19 +30,36 @@ from .rules import Condition, condition_from, condition_to
 @dataclass(frozen=True)
 class Signal:
     name: str
-    when: Condition
+    when: Condition | None  # None: a hold from another integration (``source``)
     lights: Mapping[str, LightTarget] = field(default_factory=dict)
     flash: bool = False  # flash once when it starts
     effect: str | None = None  # one of the light's own effects
+    source: str | None = None  # the other integration's id for a hold
 
     def __post_init__(self) -> None:
         if not self.lights:
             raise ValueError("a signal needs at least one light")
+        if (self.when is None) == (self.source is None):
+            raise ValueError("a signal has either a condition or a source")
 
 
-def held_by(signals: Iterable[Signal], states: Mapping[str, str | None], lights: Iterable[str]) -> dict[str, Signal]:
-    """Which signal holds each light now (lights no signal wants are left out)."""
-    active = [s for s in signals if s.when.holds(states)]
+def held_by(
+    signals: Iterable[Signal],
+    states: Mapping[str, str | None],
+    lights: Iterable[str],
+    external: Iterable[Signal] = (),
+    externals_at: int | None = None,
+) -> dict[str, Signal]:
+    """Which signal holds each light now (lights no signal wants are left out).
+    ``external``: holds from other integrations, first started first; they rank
+    after the room's first ``externals_at`` signals (None: after all of them)."""
+    own = list(signals)
+    at = len(own) if externals_at is None else max(0, min(int(externals_at), len(own)))
+    active = (
+        [s for s in own[:at] if s.when is not None and s.when.holds(states)]
+        + list(external)
+        + [s for s in own[at:] if s.when is not None and s.when.holds(states)]
+    )
     out: dict[str, Signal] = {}
     for light in lights:
         for signal in active:

@@ -26,6 +26,11 @@ CONF_LIGHTS_OUTS = "lights_outs"
 SERVICE_SET_LOOK = "set_look"
 SERVICE_SWITCH_ON = "switch_on"
 SERVICE_SWITCH_OFF = "switch_off"
+# For other integrations (see the README's "For other integrations").
+SERVICE_INFORM_START = "inform_start"
+SERVICE_INFORM_END = "inform_end"
+SERVICE_GET_ROOMS = "get_rooms"
+EVENT_ROOMS_CHANGED = f"{DOMAIN}_rooms_changed"
 
 
 def room_signal(entry_id: str, room_id: str) -> str:

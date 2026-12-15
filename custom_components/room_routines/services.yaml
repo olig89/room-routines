@@ -51,3 +51,37 @@ switch_off:
           integration: room_routines
           domain: sensor
           multiple: true
+inform_start:
+  fields:
+    source:
+      required: true
+      example: alerts.washer
+      selector:
+        text:
+    name:
+      required: false
+      example: Washing done
+      selector:
+        text:
+    lights:
+      required: true
+      example: '{"light.island": {"rgb_color": [0, 255, 0], "brightness_pct": 100}}'
+      selector:
+        object:
+    flash:
+      required: false
+      default: false
+      selector:
+        boolean:
+    effect:
+      required: false
+      selector:
+        text:
+inform_end:
+  fields:
+    source:
+      required: true
+      example: alerts.washer
+      selector:
+        text:
+get_rooms:

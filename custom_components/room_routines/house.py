@@ -66,7 +66,7 @@ from homeassistant.util import color as color_util, dt as dt_util
 from .const import ANY_SIGNAL, DOMAIN, MODE_LIVE, MODE_LOG_ONLY, MODE_OFF, house_signal, room_signal
 from .core.fade import plan_fade
 from .core.layers import LAYER_IDS
-from .core.signals import held_by, targets_from, targets_to
+from .core.signals import Signal, held_by, targets_from, targets_to
 from .core.habits import Change, Suggestion, change_from, change_to, suggest
 from .core.looks import OFF, LightTarget, Look, resolve, scaled
 from .core.matching import Command, OwnChangeMatcher, same_level
@@ -122,6 +122,7 @@ RESTORE_GRACE = timedelta(minutes=5)
 MAX_REMEMBERED_AGE = timedelta(days=1)
 SCENE_PLATFORM = "homeassistant_scene"  # Home Assistant's own (YAML / editor) scenes
 LIGHTS_OUT_RUNS = 20  # Lights out runs kept for the page
+KEEP_HOLD_LOG = timedelta(days=2)  # starts and ends of other integrations' holds, for the Timeline
 # What a Lights out does in a room: switch it off now, wait for it to empty, or nothing (already off).
 OUT_OFF = "off"
 OUT_WAITING = "waiting"
@@ -189,6 +190,8 @@ class RoomRunner:
         # Lights a signal left with an effect while switching them off: the next
         # switch-on clears it.
         self._effect_left: set[str] = set()
+        # Log only: the room's own Informs that would show now (for the logbook).
+        self._would_show: set[str] = set()
         # A Lights out waiting in a room whose routine isn't live (off, or log only):
         # it watches the sensors itself and switches the real lights. {name, until, at}
         self._plain_out: dict[str, Any] | None = None
@@ -293,13 +296,17 @@ class RoomRunner:
                 )
         self._room_mode = self.mode
         # Lights a signal holds don't make the room "on" (a call light at start-up).
-        signalled = set(held_by(self.config.signals, self._states(), self.config.lights))
+        signalled = set(held_by(
+            self.config.signals, self._states(), self.config.lights, self.house.hold_signals(self),
+            self.config.externals_at,
+        ))
         lights_on = self.mode == MODE_LIVE and self._any_on(signalled)
         self.room = Room(
             self.config, self.schedule, self.period_now(now), lights_on, now,
             stealth=self.house.stealth, track=self.house.track, auto_dim=self.house.tracks.factor,
-            scene_reader=self._read_scene,
+            scene_reader=self._read_scene, live=self.mode == MODE_LIVE,
         )
+        self._would_show = set()
         for sensor in (*self.config.triggers, *self.config.holds):
             state = self.hass.states.get(sensor)
             self.room.sensors[sensor] = state is not None and state.state == STATE_ON
@@ -312,10 +319,9 @@ class RoomRunner:
             self.room.before.update(targets_from(self._restore["signal_before"]))
         elif (kept := self.house.room_memory.get(self.room_id)) and kept.get("signal_before"):
             self.room.before.update(targets_from(kept["signal_before"]))
-        if self.mode != MODE_OFF and self.config.signals:
-            self._run(self.room.set_signals(
-                self._states(), capture(self.hass, self.config).lights, now, flash=False
-            ))
+        # The room's own signals (a live room) and other integrations' holds (any mode).
+        self._set_signals(now, flash=False)
+        self._preview_signals()
         self._try_restore(now)
         self._apply_resume()
         self._persist()
@@ -375,7 +381,13 @@ class RoomRunner:
                 self.house.remember(self.room_id, kept or None)
                 return
             self._restore = None
-        memory = self.room.memory() if self.room is not None and self.mode == MODE_LIVE else None
+        if self.room is not None and self.mode == MODE_LIVE:
+            memory = self.room.memory()
+        elif self.room is not None and self.room.before:
+            # Not live: only how held lights were before a hold, so it can give them back.
+            memory = {"signal_before": targets_to(self.room.before)}
+        else:
+            memory = None
         self.house.remember(self.room_id, memory)
         self.house.remember_wait(self.room_id, self._waiting_raw())
 
@@ -455,13 +467,24 @@ class RoomRunner:
             self._stop_plain_out()  # switched off some other way
             self._persist()
             self._notify()
+        entity = event.data["entity_id"]
+        new = event.data["new_state"]
+        if (
+            self.room is not None and self.mode != MODE_LIVE and new is not None
+            and entity in self.room.held and entity in self.config.switchable()
+        ):
+            # Another integration's hold, in a room that isn't live: watched all the same.
+            if new.state == STATE_OFF and not self.matcher.is_own(
+                entity, dt_util.now(), False, None, context_id=new.context.id, parent_id=new.context.parent_id
+            ):
+                self.room.held_switched_off(entity)
+                self._persist()
+            return
         # Log-only runs on the room's own belief about its lights.
         if self.mode != MODE_LIVE or self.room is None:
             if self._resume_out is not None:
                 self._apply_resume()
             return
-        entity = event.data["entity_id"]
-        new = event.data["new_state"]
         if entity not in self.config.switchable() or new is None:
             return
         if entity in self.room.held:
@@ -583,9 +606,8 @@ class RoomRunner:
         self._run(self.room.set_context(rule, rule_text, unmet_text, now))
         if self.config.signals:
             real_change = old is not None and old.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
-            self._run(self.room.set_signals(
-                self._states(), capture(self.hass, self.config).lights, now, flash=real_change
-            ))
+            self._set_signals(now, flash=real_change)
+            self._preview_signals()
         # A starter fires when it becomes true, not while it stays true.
         before = {entity: old.state if old is not None else None}
         after = {entity: new.state if new is not None else None}
@@ -593,6 +615,40 @@ class RoomRunner:
             if starter.entity == entity and starter.holds(after) and not starter.holds(before):
                 self._run(self.room.start(now, describe_condition(starter, self._name_of(entity))))
                 break
+
+    def _set_signals(self, now: datetime, flash: bool) -> None:
+        """Take, change or give back lights for the room's own signals (a live room)
+        and other integrations' holds (any mode)."""
+        if self.room is None:
+            return
+        external = self.house.hold_signals(self)
+        if not (self.room.held or self.room.before or external or (self.config.signals and self.mode == MODE_LIVE)):
+            return
+        self._run(self.room.set_signals(
+            self._states(), capture(self.hass, self.config).lights, now, flash=flash, external=external,
+        ), signals=True)
+
+    def _preview_signals(self) -> None:
+        """Log only: say in the logbook which of the room's own Informs would show."""
+        if self.mode != MODE_LOG_ONLY or not self.config.signals:
+            self._would_show = set()
+            return
+        states = self._states()
+        now_on = {s.name for s in self.config.signals if s.when is not None and s.when.holds(states)}
+        started, ended = now_on - self._would_show, self._would_show - now_on
+        self._would_show = now_on
+        parts = []
+        if started:
+            parts.append("inform: " + ", ".join(sorted(started)))
+        if ended:
+            parts.append("inform over: " + ", ".join(sorted(ended)))
+        if parts:
+            self.hass.async_create_task(self._log("Log only: would act. " + "; ".join(parts)))
+
+    @callback
+    def holds_changed(self, flash: bool) -> None:
+        """Another integration started, changed or ended a hold on some of the room's lights."""
+        self._set_signals(dt_util.now(), flash=flash)
 
     def context_status(self) -> dict[str, Any]:
         """For the page: the rule in force and any unmet "only when"."""
@@ -707,7 +763,7 @@ class RoomRunner:
 
     def lit_lights(self) -> tuple[str, ...]:
         """The room's lights that are on now: never a power circuit, nor a light an Inform holds."""
-        held = set(self.room.held) if self.room is not None and self.mode == MODE_LIVE else set()
+        held = set(self.room.held) if self.room is not None else set()
         out = []
         for light in self.config.switchable():
             state = self.hass.states.get(light)
@@ -929,16 +985,21 @@ class RoomRunner:
         self._wake = async_track_point_in_time(self.hass, self._tick, first)
 
     @callback
-    def _run(self, decision: Decision, log: bool = True) -> None:
+    def _run(self, decision: Decision, log: bool = True, signals: bool = False) -> None:
+        """Carry out a decision (a room that isn't live only says what it would do).
+        ``signals``: from ``set_signals``; a room that isn't live has only other
+        integrations' holds there, and carries those out."""
         if decision.change is not None and self.mode == MODE_LIVE:
             self._note_change(decision.change)
         acting = False
+        skipped = False
         for action in decision.actions:
             if isinstance(action, WakeAt):
                 self._arm(action.at)
                 continue
             acting = True
-            if self.mode != MODE_LIVE:
+            if self.mode != MODE_LIVE and not (signals and isinstance(action, ApplyLook) and action.signal):
+                skipped = True
                 continue
             if isinstance(action, (ApplyLook, TurnOff)) and not (isinstance(action, ApplyLook) and action.signal):
                 # A new instruction replaces any fade still under way (someone
@@ -952,7 +1013,7 @@ class RoomRunner:
             elif isinstance(action, MoveBlinds):
                 self.hass.async_create_task(self._move_blinds(action.positions))
         if acting and log:
-            prefix = "" if self.mode == MODE_LIVE else "Log only: would act. "
+            prefix = "Log only: would act. " if skipped else ""
             self.hass.async_create_task(self._log(prefix + decision.reason))
         self._arm(None)  # whatever the room now waits for (a hold by minutes after a restart)
         self._persist()
@@ -1344,6 +1405,11 @@ class House:
         self.room_memory: dict[str, dict[str, Any]] = {}
         # Lights outs waiting for rooms to empty, so a restart or reload carries on: {room: {name, until}}
         self.lights_out_waits: dict[str, dict[str, Any]] = {}
+        # Other integrations' holds, first started first: {source: {name, lights, flash, effect, since}}
+        # (``lights``: {light: target as stored}). Kept across restarts.
+        self.holds: dict[str, dict[str, Any]] = {}
+        # When holds started and ended, for the Timeline: [{source, name, lights, start, end}]
+        self.hold_log: list[dict[str, Any]] = []
         self._learned: dict[str, datetime] = {}  # sensor -> statistics read up to
         self.house_rules: tuple[Rule, ...] = tuple(
             rule_from(r) for r in self.options.get("house_rules") or ()
@@ -1377,6 +1443,18 @@ class House:
         self.lights_out_waits = {
             k: v for k, v in (rooms.get("lights_out") or {}).items() if isinstance(v, dict) and k in self.rooms
         }
+        for source, row in (rooms.get("holds") or {}).items():
+            try:
+                self.holds[str(source)] = {
+                    "name": str(row.get("name") or source),
+                    "lights": targets_to(targets_from(row["lights"])),
+                    "flash": bool(row.get("flash")),
+                    "effect": row.get("effect") or None,
+                    "since": str(row.get("since") or dt_util.now().isoformat()),
+                }
+            except (KeyError, ValueError, TypeError, AttributeError):
+                continue
+        self.hold_log = [r for r in rooms.get("hold_log") or [] if isinstance(r, dict) and r.get("start")]
         daylight = await self._daylight_store.async_load() or {}
         for sensor, row in (daylight.get("sensors") or {}).items():
             try:
@@ -1675,7 +1753,123 @@ class House:
         self._rooms_store.async_delay_save(self._rooms_data, 2)
 
     def _rooms_data(self) -> dict[str, Any]:
-        return {"rooms": dict(self.room_memory), "lights_out": dict(self.lights_out_waits)}
+        return {
+            "rooms": dict(self.room_memory), "lights_out": dict(self.lights_out_waits),
+            "holds": dict(self.holds), "hold_log": list(self.hold_log),
+        }
+
+    # -- holds from other integrations --
+
+    def room_lights(self) -> dict[str, dict[str, Any]]:
+        """Every room's lights, for other integrations (``room_routines.get_rooms``)."""
+        return {
+            room_id: {
+                "name": runner.config.name, "area_id": runner.area_id, "mode": runner.mode,
+                "lights": list(runner.config.lights), "can_hold": list(runner.config.switchable()),
+            }
+            for room_id, runner in self.rooms.items()
+        }
+
+    def holdable(self, light: str) -> tuple[list[str], list[str]]:
+        """The rooms that can hold a light, and the rooms where it's a power circuit."""
+        rooms, circuits = [], []
+        for room_id, runner in self.rooms.items():
+            if light in runner.config.switchable():
+                rooms.append(room_id)
+            elif light in runner.config.lights:
+                circuits.append(room_id)
+        return rooms, circuits
+
+    def hold_signals(self, runner: RoomRunner) -> tuple[Signal, ...]:
+        """The holds on a room's lights now, as signals, first started first."""
+        switchable = set(runner.config.switchable())
+        out = []
+        for source, hold in self.holds.items():
+            lights = {l: t for l, t in targets_from(hold["lights"]).items() if l in switchable}
+            if lights:
+                out.append(Signal(hold["name"], None, lights, flash=hold["flash"], effect=hold["effect"], source=source))
+        return tuple(out)
+
+    def start_hold(
+        self, source: str, name: str | None, lights: Mapping[str, LightTarget], flash: bool, effect: str | None,
+    ) -> dict[str, list[str]]:
+        """Start or change a hold. The caller checked every light is in a room.
+        Returns which lights each room took."""
+        now = dt_util.now()
+        old = self.holds.get(source)
+        row = {
+            "name": (name or "").strip() or (old["name"] if old else source),
+            "lights": targets_to(dict(lights)),
+            "flash": bool(flash),
+            "effect": (effect or "").strip() or None,
+            "since": old["since"] if old else now.isoformat(),
+        }
+        if old == row:
+            return self._held_by_room(source)  # a repeat: nothing to do
+        self.holds[source] = row
+        if old is None or old["name"] != row["name"] or set(old["lights"]) != set(lights):
+            # The Timeline draws a row per name and set of lights.
+            self._log_hold_end(source, now)
+            self.hold_log.append({"source": source, "name": row["name"], "lights": list(lights),
+                                  "start": now.isoformat(), "end": None})
+        self._prune_hold_log(now)
+        self._save_rooms()
+        touched = set(lights) | set(old["lights"] if old else ())
+        for runner in self.rooms.values():
+            if touched & set(runner.config.lights):
+                runner.holds_changed(flash=old is None)  # a change of look doesn't flash again
+        self._announce()
+        return self._held_by_room(source)
+
+    def end_hold(self, source: str) -> bool:
+        """End a hold: its lights go back. False if there was none."""
+        old = self.holds.pop(source, None)
+        if old is None:
+            return False
+        now = dt_util.now()
+        self._log_hold_end(source, now)
+        self._prune_hold_log(now)
+        self._save_rooms()
+        for runner in self.rooms.values():
+            if set(old["lights"]) & set(runner.config.lights):
+                runner.holds_changed(flash=False)
+        self._announce()
+        return True
+
+    def _held_by_room(self, source: str) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for room_id, runner in self.rooms.items():
+            if runner.room is None:
+                continue
+            lights = [l for l, s in runner.room.held.items() if s.source == source]
+            if lights:
+                out[room_id] = lights
+        return out
+
+    def hold_status(self) -> dict[str, dict[str, Any]]:
+        """The holds now, for other integrations and the page."""
+        return {
+            source: {"name": h["name"], "lights": list(h["lights"]), "since": h["since"],
+                     "rooms": self._held_by_room(source)}
+            for source, h in self.holds.items()
+        }
+
+    def _log_hold_end(self, source: str, now: datetime) -> None:
+        for row in self.hold_log:
+            if row["source"] == source and row.get("end") is None:
+                row["end"] = now.isoformat()
+
+    def _prune_hold_log(self, now: datetime) -> None:
+        cutoff = now - KEEP_HOLD_LOG
+        keep = []
+        for row in self.hold_log:
+            end = dt_util.parse_datetime(row.get("end") or "") if row.get("end") else None
+            if end is None or end >= cutoff:
+                keep.append(row)
+        self.hold_log = keep
+
+    def _save_rooms(self) -> None:
+        self._rooms_store.async_delay_save(self._rooms_data, 2)
 
     def remember_wait(self, room_id: str, wait: Mapping[str, Any] | None) -> None:
         """A Lights out waiting in a room, for the next restart or reload (None: none)."""
