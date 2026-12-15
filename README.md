@@ -35,7 +35,7 @@ room can run in log-only mode first.
 - **A sidebar page** (admins only for now):
   - **Status**: each room's mode, what it's doing and why, the switch-off countdown, its light level against the threshold, its sensors (lit when they see someone), its lights and the look for the current period.
   - **Room detail**: a looks table (period × light) for Normal days and for Dark Days, with icon buttons under each period name: *Save as now* (saves the lights as a Home Assistant scene through the scene editor's own API, so the same scene can go on a wall button), *Pick a scene*, *Edit*, *Keep dark* and *Use previous* / *Use Normal*; suggestions from how the lights get changed by hand; what the room did, from Home Assistant's history; and for rooms in log-only, a **dry-run check** that pairs every switch the room would have made with the light's real switch and scores the match.
-  - **Timeline**: every room's day from midnight to midnight, coloured like the light itself (brightness and colour temperature or colour, from the looks and scenes), worked out from the same settings the rooms run on. Today at the top: the periods with a now line, sunrise and sunset, when a Dark Day can happen and why today is or isn't one, and Lights out. Rooms come in two groups, *On when someone's there* (striped: dark until someone comes in) and *All-day routines* (solid, from their timers to Lights out, with blends as gradients). A room gets a lane per way its day can go: days that run the same share one ("Every day", "Mon–Fri"), a Dark Day lane appears only where it differs, each "while …" rule gets the whole day as it goes while the rule holds, and each Inform gets a lane in its colour. Rules and Informs are in priority order (the first that holds wins); administrators drag a lane, or use its arrows, to change the order. Left of the now line is today so far, from Home Assistant's history: when the lights were really on (grey where they were switched on another way; history doesn't keep colours), changes by hand, and when each rule and Inform held. Tap a band to see its look, light by light. Rooms in the same area sit together, and rooms that aren't set up fold into one line.
+  - **Timeline**: every room's day from midnight to midnight, coloured like the light itself (brightness and colour temperature or colour, from the looks and scenes), worked out from the same settings the rooms run on. Today at the top: the periods with a now line, sunrise and sunset, when a Dark Day can happen and why today is or isn't one, and Lights out. Rooms come in two groups, *On when someone's there* (striped: dark until someone comes in) and *All-day routines* (solid, from their timers to Lights out, with blends as gradients). A room gets a lane per way its day can go: days that run the same share one ("Every day", "Mon–Fri"), a Dark Day lane appears only where it differs, each "while …" rule gets the whole day as it goes while the rule holds, each Inform gets a lane in its colour, and so does each hold from another integration today (see "For other integrations"). Rules and Informs are in priority order (the first that holds wins); administrators drag a lane, or use its arrows, to change the order. Left of the now line is today so far, from Home Assistant's history: when the lights were really on (grey where they were switched on another way; history doesn't keep colours), changes by hand, and when each rule and Inform held. Tap a band to see its look, light by light. Rooms in the same area sit together, and rooms that aren't set up fold into one line.
   - **Settings** (administrators only, and refused to anyone else by the server): Lights out; add, change or remove rooms, with lights and sensors suggested from the area and any entity choosable; change, add, rename or remove periods (rooms' looks follow a renamed period, and a removed period's look passes to the period after it when that one was using it); Dark Days (where the reading comes from, which periods, the thresholds, the sunlight floor and the brightness). Periods and Dark Days can also be set from the integration's *Configure* screen in Home Assistant.
   - A header with the current period, a stealth switch, and a banner across the page while stealth is on.
 - **Setup** creates five periods (overnight 23:00, early morning 05:30, morning
@@ -199,6 +199,55 @@ room can run in log-only mode first.
   the room dark in a period; "borrow" makes it use the previous period's look
   (on the Dark Day track, `dim`: the period's Normal look). Saving a look doesn't restart
   anything.
+
+## For other integrations
+
+Another integration (an alert integration, say) can show something on a room's
+lights without becoming a second writer to them: it asks Room Routines to hold
+them, the way a room's Informs do.
+
+```yaml
+action: room_routines.inform_start
+data:
+  source: alerts.washer        # your own stable id: one hold per source
+  name: Washing done           # optional: shown on the page, Timeline and logbook
+  lights:
+    light.kitchen_island: {rgb_color: [0, 255, 0], brightness_pct: 100}
+    light.kitchen_shelf: {on: false}
+  flash: true                  # optional: once, when the hold starts
+  effect: pulse                # optional: one of the light's own effects
+```
+
+```yaml
+action: room_routines.inform_end
+data:
+  source: alerts.washer
+```
+
+- A look per light takes `on` (default true), `brightness_pct`,
+  `color_temp_kelvin` and `rgb_color`.
+- **Any room mode:** a hold shows whether the room is live, in log only or off.
+  When it ends the light goes back to what the room is doing (live), or to how
+  it was before the hold (log only, off, or a live room that isn't running);
+  switched off by hand meanwhile, it stays off.
+- Calling `inform_start` again with the same `source` changes the hold (lights it
+  no longer names go back); a repeat with nothing new does nothing, so re-sending
+  your state is safe. It flashes only when the hold starts.
+- **Priority:** the room's own Informs first, then holds (the first started
+  keeps a light). A room can rank holds above some of its Informs (its settings,
+  or drag the lane on the Timeline).
+- Holds are kept across restarts and reloads and come back without a flash. An
+  administrator can end one from the room's card.
+- **Refused**, with nothing applied, if a light is in no room (switch it
+  yourself) or only powers a room's lights. The optional response says which
+  lights each room took: `{"rooms": {"kitchen": ["light.kitchen_island"]}}`.
+
+Which lights are in which room: `room_routines.get_rooms` (response only)
+returns `{"rooms": {<room id>: {"name", "area_id", "mode", "lights", "can_hold"}},
+"holds": {<source>: {"name", "lights", "since", "rooms"}}}` (`can_hold` leaves
+out power circuits). The event `room_routines_rooms_changed` fires whenever the
+rooms are set up or unloaded, so cache the answer and read it again then. The
+integration's stored settings are private: read rooms this way.
 
 ## Development
 

@@ -3,7 +3,8 @@
 The lanes come from ``core/timeline.py`` (the rooms' own settings). This module
 adds what only Home Assistant knows: friendly names, what scenes set, the sun,
 which day is a workday, and today's history (when the lights were really on,
-when a person changed them, when a rule or an Inform held).
+when a person changed them, when a rule or an Inform held). Holds from other
+integrations get a lane each for today, from Room Routines' own record of them.
 
 Home Assistant's history keeps only on and off for lights, never their
 brightness or colour, so "today so far" says when lights were on and whether
@@ -13,6 +14,7 @@ the room had put them on; the page colours those times from the lane.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import partial
 from typing import Any
@@ -28,6 +30,7 @@ from .core.daylight import MIN_ELEVATION
 from .core.habits import ADJUSTED
 from .core.lights_out import AT_PERIOD, AT_TIME, MODE_LIVE as LIGHTS_OUT_LIVE, MODE_OFF as LIGHTS_OUT_OFF, LightsOut
 from .core.looks import Look
+from .core.signals import targets_from
 from .core.room import BLENDS, FOR_MINUTES, MOVES_ON
 from .core.timeline import Band, DayFacts, Lane, day_spans, room_lanes
 from .core.timers import Today
@@ -95,7 +98,52 @@ def _lane_json(hass: HomeAssistant, runner: RoomRunner, lane: Lane) -> dict[str,
     if lane.key == "inform" and lane.index is not None:
         signal = runner.config.signals[lane.index]
         out["look"] = look_json(hass, runner, Look(dict(signal.lights)))
+    if lane.key == "hold":
+        hold = runner.house.holds.get(lane.source)
+        if hold is not None:
+            lights = {l: t for l, t in targets_from(hold["lights"]).items() if l in runner.config.lights}
+            out["look"] = look_json(hass, runner, Look(lights)) if lights else None
+        out["source"] = lane.source
+        out["holding"] = hold is not None
     return out
+
+
+@dataclass(frozen=True)
+class HoldLane(Lane):
+    source: str = ""
+
+
+def hold_lanes(house: House, runner: RoomRunner, start: datetime, now: datetime,
+               names: dict[str, str]) -> tuple[list[HoldLane], dict[str, list[list[int]]]]:
+    """A lane per other integration's hold on the room's lights today (in the order they
+    started), and when each held."""
+    lights = set(runner.config.switchable())
+    lanes: dict[str, HoldLane] = {}
+    held: dict[str, list[list[int]]] = {}
+    for row in house.hold_log:
+        mine = [l for l in row.get("lights") or [] if l in lights]
+        a = dt_util.parse_datetime(row.get("start") or "")
+        b = dt_util.parse_datetime(row["end"]) if row.get("end") else now
+        if not mine or a is None or b is None or b < start:
+            continue
+        source = str(row["source"])
+        note = f"From another integration ({source}): {', '.join(names.get(l, l) for l in mine)}"
+        lanes[source] = HoldLane("hold", str(row.get("name") or source), (), note, index=-1, source=source)
+        a = max(a, start)
+        held.setdefault(f"hold:{source}", []).append([_minute(a), max(_minute(a) + 1, _minute(min(b, now)))])
+    return list(lanes.values()), held
+
+
+def _with_holds(lanes: list[Lane], holds: list[HoldLane], at: int | None) -> list[Lane]:
+    """Hold lanes among the Inform lanes, where the room ranks them."""
+    if not holds:
+        return lanes
+    informs = [i for i, lane in enumerate(lanes) if lane.key == "inform"]
+    if at is not None and at < len(informs):
+        pos = informs[at]
+    else:
+        pos = (informs[-1] + 1) if informs else len(lanes)
+    return lanes[:pos] + list(holds) + lanes[pos:]
 
 
 def _lights_out_at(house: House, lo: LightsOut, day: date) -> int | None:
@@ -234,6 +282,12 @@ def _room_history(hass: HomeAssistant, house: House, runner: RoomRunner, rows: d
     return {"on": on, "hand": hand, "held": held}
 
 
+def _history_with(history: dict[str, Any], hold_spans: dict[str, list]) -> dict[str, Any]:
+    if not hold_spans:
+        return history
+    return {**history, "held": {**(history.get("held") or {}), **hold_spans}}
+
+
 async def timeline_data(hass: HomeAssistant, house: House) -> dict[str, Any]:
     now = dt_util.now()
     start = dt_util.start_of_local_day(now)
@@ -249,8 +303,16 @@ async def timeline_data(hass: HomeAssistant, house: House) -> dict[str, Any]:
         area = areas.async_get_area(runner.area_id) if runner.area_id else None
         base = {"id": runner.room_id, "name": runner.config.name, "mode": runner.mode,
                 "area_id": runner.area_id, "area_name": area.name if area else None}
+        names = {e: _name(hass, e) for e in runner.config.lights}
+        holds, hold_spans = hold_lanes(house, runner, start, now, names)
         if runner.mode == MODE_OFF:
-            rooms.append({**base, "group": "off"})
+            if holds:
+                # Off, but another integration showed something on its lights today.
+                rooms.append({**base, "group": "offholds",
+                              "lanes": [_lane_json(hass, runner, lane) for lane in holds],
+                              "history": {"on": [], "hand": [], "held": hold_spans}})
+            else:
+                rooms.append({**base, "group": "off"})
             continue
         lights_out = _lights_out(house, runner)
         facts = DayFacts(
@@ -263,14 +325,16 @@ async def timeline_data(hass: HomeAssistant, house: House) -> dict[str, Any]:
         entities = {r.when.entity for r in runner.rules} | {s.when.entity for s in runner.config.signals}
         entities |= set(runner.config.lights)
         names = {e: _name(hass, e) for e in entities}
-        lanes = room_lanes(runner.config, runner.schedule, facts, house_rules, names)
+        lanes = _with_holds(room_lanes(runner.config, runner.schedule, facts, house_rules, names), holds,
+                            runner.config.externals_at)
         rooms.append({
             **base,
             "group": "allday" if runner.config.runs_ambient else "someone",
             "own_periods": [{"start": s, "end": e, "name": n} for s, e, n in day_spans(runner.schedule, now.date())],
             "lights_out": minute,
             "lanes": [_lane_json(hass, runner, lane) for lane in lanes],
-            "history": _room_history(hass, house, runner, rows, lanes, start, now) if rows else {},
+            "history": _history_with(_room_history(hass, house, runner, rows, lanes, start, now) if rows else {},
+                                     hold_spans),
         })
 
     def sun_event(event: str) -> int | None:
