@@ -6,9 +6,10 @@ how each should look, and optionally a light effect and a flash when it starts.
 
 Signals are the top layer: while one holds a light, nothing else in the room
 (its routine, motion, blending, period changes) touches that light. A signal
-shows even when the room is off. When it ends, the light goes back to what the
-room is doing, or, if the room isn't doing anything with it, to how it was
-before the signal took it. The first signal in the room's list wins a light
+shows whether or not the room's lights are on, but only in a live room (a
+hold from another integration, below, shows in any mode). When it ends, the
+light goes back to what the room is doing, or, if the room isn't doing
+anything with it, to how it was before the signal took it. The first signal in the room's list wins a light
 that two want at once.
 
 Another integration can hold lights the same way (a *hold*, see

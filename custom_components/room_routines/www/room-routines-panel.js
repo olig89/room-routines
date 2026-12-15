@@ -7,7 +7,7 @@
 
 // Must match manifest.json (a test checks). Compared with the running integration so a
 // tab still holding old page code after an update says so.
-const PANEL_VERSION = "0.18.0";
+const PANEL_VERSION = "0.18.1";
 
 const STATE_LABEL = { idle: "Idle", owned: "Lights on by motion", manual: "Switched on by hand" };
 const MODE_LABEL = { off: "Off", log_only: "Log only", live: "Live" };
@@ -489,7 +489,7 @@ class RoomRoutinesPanel extends HTMLElement {
         <summary>${off.length} room${off.length === 1 ? "" : "s"} switched off</summary>
         <div class="card"><table class="plain">${off
           .map((r) => `<tr class="openrow" data-open="${esc(r.id)}" tabindex="0" role="button" aria-label="Open ${esc(r.name)}">
-            <td><b>${esc(r.name)}</b><div class="meta">${r.settings.lights.length} light${r.settings.lights.length === 1 ? "" : "s"}${r.has_sensors ? "" : ", no sensors"}</div>${(r.signals_now || []).map((sig) => `<div class="signal">inform: ${esc(sig.name)} on ${sig.lights.map((l) => esc(this._name(l))).join(", ")}${sig.source ? ` <span class="meta">from ${esc(sig.source)}</span>` : ""}</div>`).join("")}</td>
+            <td><b>${esc(r.name)}</b><div class="meta">${r.settings.lights.length} light${r.settings.lights.length === 1 ? "" : "s"}${r.has_sensors ? "" : ", no sensors"}</div>${(r.signals_now || []).map((sig) => `<div class="signal">inform: ${esc(sig.name)} on ${sig.lights.map((l) => esc(this._name(l))).join(", ")}${sig.source ? ` <span class="meta">from ${esc(sig.source)}</span>${this._admin ? ` <span data-stop><button class="btn tiny" data-action="hold-end" data-source="${esc(sig.source)}" title="Give the lights back now (the integration that holds them may be gone)">End</button></span>` : ""}` : ""}</div>`).join("")}</td>
             <td class="actions" data-stop>${this._modePill(r)}</td></tr>`)
           .join("")}</table>
         <p class="explain">Every area with lights becomes a room, switched off so it does nothing until you set it up. ${this._admin ? "Hide the ones you'll never use under Settings." : ""}</p></div>
@@ -1457,7 +1457,7 @@ class RoomRoutinesPanel extends HTMLElement {
           <option value="" ${r.externals_at == null ? "selected" : ""}>after every Inform</option>
           ${r.signals.map((sig, i) => `<option value="${i}" ${r.externals_at === i ? "selected" : ""}>above ${esc(sig.name || `Inform ${i + 1}`)}</option>`).join("")}
         </select></label>` : ""}
-      <span class="help">Some of the room's lights tell you something while it's true: in a call, the desk lamp purple; muted, green. While one holds a light, nothing else in the room touches it. It shows even when the room is off, and when it ends the light goes back to what the room is doing, or to how it was before. If two want the same light, the first in the list wins. Other integrations can hold the room's lights the same way (with <code>room_routines.inform_start</code>); they show whatever the room's mode, and come after the room's own Informs unless you choose otherwise above. A light effect only works if the light offers one by that name.</span>
+      <span class="help">Some of the room's lights tell you something while it's true: in a call, the desk lamp purple; muted, green. While one holds a light, nothing else in the room touches it. It shows only while the room's mode is Live (whether or not its lights are on), and when it ends the light goes back to what the room is doing, or to how it was before. If two want the same light, the first in the list wins. Other integrations can hold the room's lights the same way (with <code>room_routines.inform_start</code>); those show whatever the room's mode, Off included, and come after the room's own Informs unless you choose otherwise above. A light effect only works if the light offers one by that name.</span>
     </fieldset>`;
   }
 
