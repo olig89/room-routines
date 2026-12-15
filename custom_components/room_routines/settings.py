@@ -124,6 +124,14 @@ def clean_room(user_input: Mapping[str, Any], previous: Mapping[str, Any] | None
     except (ValueError, KeyError, TypeError) as err:
         raise SettingsError("invalid_signals") from err
     room["signals"] = signals
+    # Where other integrations' holds rank among the Informs (left out: after all of them).
+    at = user_input.get("externals_at", room.get("externals_at"))
+    room.pop("externals_at", None)
+    if at is not None and at != "":
+        try:
+            room["externals_at"] = max(0, min(int(at), len(signals)))
+        except (ValueError, TypeError) as err:
+            raise SettingsError("invalid_signals") from err
     if not room["name"]:
         raise SettingsError("no_name")
     # A room needs lights; sensors are optional (a room can run on timers, buttons
@@ -257,9 +265,15 @@ REORDERABLE = ("rules", "signals", "house_rules")
 
 def reorder(options: Mapping[str, Any], kind: str, order: Iterable[int], room_id: str | None = None) -> dict[str, Any]:
     """A room's rules or Informs, or the house rules, in a new order (first wins).
-    ``order`` lists the old positions in their new order."""
+    ``order`` lists the old positions in their new order. For Informs, -1 stands for
+    other integrations' holds: where it lands is where they rank."""
     if kind not in REORDERABLE:
         raise SettingsError("invalid_order")
+    order = [int(i) for i in order]
+    marker: int | None = None
+    if kind == "signals" and -1 in order:
+        marker = order.index(-1)
+        order.remove(-1)
     out = _options(options)
     if kind == "house_rules":
         items = list(out.get(CONF_HOUSE_RULES) or [])
@@ -267,7 +281,6 @@ def reorder(options: Mapping[str, Any], kind: str, order: Iterable[int], room_id
         if room_id is None:
             raise SettingsError("unknown_room")
         items = list(_room(out, room_id).get(kind) or [])
-    order = [int(i) for i in order]
     if sorted(order) != list(range(len(items))):
         raise SettingsError("invalid_order")
     moved = [items[i] for i in order]
@@ -275,6 +288,11 @@ def reorder(options: Mapping[str, Any], kind: str, order: Iterable[int], room_id
         out[CONF_HOUSE_RULES] = moved
     else:
         out[CONF_ROOMS][room_id][kind] = moved
+        if kind == "signals" and marker is not None:
+            if marker >= len(moved):
+                out[CONF_ROOMS][room_id].pop("externals_at", None)  # after all of them: the default
+            else:
+                out[CONF_ROOMS][room_id]["externals_at"] = marker
     return out
 
 

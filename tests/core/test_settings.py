@@ -379,3 +379,15 @@ def test_a_one_sensor_form_keeps_the_other_light_sensors():
     assert edited["lux_sensors"] == ["sensor.top", "sensor.bottom"]
     changed = clean_room({**ROOM, "lux_sensor": "sensor.other"}, previous)
     assert changed["lux_sensors"] == ["sensor.other"]
+
+
+def test_where_holds_rank_is_kept_and_clamped():
+    from custom_components.room_routines.settings import clean_room
+
+    signal = {"name": "Call", "when": {"entity": "binary_sensor.call", "state": "on"},
+              "lights": {"light.a": {"on": True}}}
+    form = {"name": "Office", "lights": ["light.a"], "timeout_s": 300, "fade_out_s": 0, "cooldown_s": 30,
+            "drift_s": 90, "signals": [signal]}
+    assert clean_room({**form, "externals_at": 5}, None)["externals_at"] == 1
+    assert "externals_at" not in clean_room({**form, "externals_at": None}, None)
+    assert clean_room(form, {"externals_at": 0})["externals_at"] == 0

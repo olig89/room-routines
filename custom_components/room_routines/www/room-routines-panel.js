@@ -489,7 +489,7 @@ class RoomRoutinesPanel extends HTMLElement {
         <summary>${off.length} room${off.length === 1 ? "" : "s"} switched off</summary>
         <div class="card"><table class="plain">${off
           .map((r) => `<tr class="openrow" data-open="${esc(r.id)}" tabindex="0" role="button" aria-label="Open ${esc(r.name)}">
-            <td><b>${esc(r.name)}</b><div class="meta">${r.settings.lights.length} light${r.settings.lights.length === 1 ? "" : "s"}${r.has_sensors ? "" : ", no sensors"}</div></td>
+            <td><b>${esc(r.name)}</b><div class="meta">${r.settings.lights.length} light${r.settings.lights.length === 1 ? "" : "s"}${r.has_sensors ? "" : ", no sensors"}</div>${(r.signals_now || []).map((sig) => `<div class="signal">inform: ${esc(sig.name)} on ${sig.lights.map((l) => esc(this._name(l))).join(", ")}${sig.source ? ` <span class="meta">from ${esc(sig.source)}</span>` : ""}</div>`).join("")}</td>
             <td class="actions" data-stop>${this._modePill(r)}</td></tr>`)
           .join("")}</table>
         <p class="explain">Every area with lights becomes a room, switched off so it does nothing until you set it up. ${this._admin ? "Hide the ones you'll never use under Settings." : ""}</p></div>
@@ -505,7 +505,11 @@ class RoomRoutinesPanel extends HTMLElement {
     const held = Object.entries(room.hand || {});
     if (held.length && !room.paused) bits.push(`changed by hand: ${held.map(([l, u]) => esc(this._name(l)) + (u ? ` until ${esc(hhmm(u))}` : "")).join(", ")}`);
     else if (held.length && held.some(([, u]) => u)) bits.push(`back to the routine at ${esc(hhmm(held.map(([, u]) => u).filter(Boolean).sort()[0]))}`);
-    for (const sig of room.signals_now || []) bits.push(`<span class="signal">inform: ${esc(sig.name)} on ${sig.lights.map((l) => esc(this._name(l))).join(", ")}</span>`);
+    for (const sig of room.signals_now || []) {
+      const lightsText = sig.lights.map((l) => esc(this._name(l))).join(", ");
+      if (!sig.source) bits.push(`<span class="signal">inform: ${esc(sig.name)} on ${lightsText}</span>`);
+      else bits.push(`<span class="signal">inform: ${esc(sig.name)} on ${lightsText}</span> <span class="meta">from ${esc(sig.source)}</span>${this._admin ? ` <button class="btn tiny" data-action="hold-end" data-source="${esc(sig.source)}" title="Give the lights back now (the integration that holds them may be gone)">End</button>` : ""}`);
+    }
     if (room.lights_out) bits.push(room.lights_out.at
       ? `${esc(room.lights_out.name)}: empty, off in <span data-deadline="${esc(room.lights_out.at)}">${countdown(room.lights_out.at)}</span>`
       : `${esc(room.lights_out.name)}: off once the room is empty (until ${esc(hhmm(room.lights_out.until))})`);
@@ -974,6 +978,7 @@ class RoomRoutinesPanel extends HTMLElement {
       ${this._tlToday(d, tl)}
       ${group("someone", "On when someone's there", "dark until someone comes in")}
       ${group("allday", "All-day routines", "on through the day once started")}
+      ${group("offholds", "Off, with lights held by another integration", "the room's routine is off")}
       ${off.length ? `<div class="tl-off">${off.length} room${off.length === 1 ? " isn't" : "s aren't"} set up${this._tlShowOff ? `: ${off.map((r) => `<a href="#" data-tl-open="${esc(r.id)}">${esc(r.name)}</a>`).join(", ")}` : ""}. <a href="#" data-tl-showoff>${this._tlShowOff ? "Hide" : "Show"}</a></div>` : ""}
       ${this._tlLegend()}`;
   }
@@ -1042,8 +1047,10 @@ class RoomRoutinesPanel extends HTMLElement {
   _tlLane(tl, r, lane, li) {
     const tlNow = tl.now;
     const hist = r.history || {};
-    const reorder = { rule: "rules", house_rule: "house_rules", inform: "signals" }[lane.key];
-    const can = this._admin && reorder && lane.index != null;
+    const reorder = { rule: "rules", house_rule: "house_rules", inform: "signals", hold: "signals" }[lane.key];
+    // Other integrations' holds move together: only the first of them has the handle.
+    const firstHold = lane.key === "hold" && r.lanes.findIndex((l) => l.key === "hold") === li;
+    const can = this._admin && reorder && lane.index != null && (lane.key !== "hold" || (firstHold && r.group !== "offholds"));
     let inner = "";
     lane.bands.forEach((b, bi) => {
       const cs = tlColours(b.look);
@@ -1067,11 +1074,12 @@ class RoomRoutinesPanel extends HTMLElement {
       const label = w > 9 ? `<span>${esc(b.look.name)}${b.cap != null ? ` ≤${b.cap} %` : ""}</span>` : "";
       inner += `<button class="tl-seg${lane.key === "rule" || lane.key === "house_rule" ? " alt" : ""}" style="left:${tlPct(b.start)};width:${w}%;background:${bg};color:${tlInk(c)}" data-tl-band="${esc(r.id)}|${li}|${bi}" title="${tlTime(b.start)}–${tlTime(b.end)} · ${esc(b.look.name)}" aria-label="${esc(lane.label)}, ${tlTime(b.start)} to ${tlTime(b.end)}: ${esc(b.look.name)}">${label}</button>`;
     });
-    if (lane.key === "inform") {
+    if (lane.key === "inform" || lane.key === "hold") {
       const cs = tlColours(lane.look);
       const c = cs ? tlCss(tlMid(cs)) : "var(--secondary-text-color)";
       inner += `<div class="tl-inform" style="--ca:${cs ? tlCssA(tlMid(cs), 0.3) : "rgba(128,128,128,.3)"}"></div>`;
-      for (const [a, b] of (hist.held || {})[`inform:${lane.index}`] || []) inner += `<div class="tl-visit" style="left:${tlPct(a)};width:max(3px, ${tlPct(b - a)});background:${c}" title="${tlTime(a)}–${tlTime(b)} · ${esc(lane.label)}"></div>`;
+      const key = lane.key === "hold" ? `hold:${lane.source}` : `inform:${lane.index}`;
+      for (const [a, b] of (hist.held || {})[key] || []) inner += `<div class="tl-visit" style="left:${tlPct(a)};width:max(3px, ${tlPct(b - a)});background:${c}" title="${tlTime(a)}–${tlTime(b)} · ${esc(lane.label)}"></div>`;
     }
     if (lane.key === "rule" || lane.key === "house_rule") {
       for (const [a, b] of (hist.held || {})[`${lane.key}:${lane.index}`] || []) inner += `<div class="tl-held" style="left:${tlPct(a)};width:max(3px, ${tlPct(b - a)})" title="${tlTime(a)}–${tlTime(b)} · held"></div>`;
@@ -1086,11 +1094,11 @@ class RoomRoutinesPanel extends HTMLElement {
     const lo = r.lights_out != null ? `<div class="tl-lo" style="left:${tlPct(r.lights_out)}" title="Lights out"></div>` : "";
     const overlay = `${lo}<div class="tl-past" style="width:${tlPct(tlNow)}"></div><div class="tl-now" style="left:${tlPct(tlNow)}"></div>`;
     const handle = can ? `<span class="tl-handle" title="Drag to change the priority" aria-hidden="true">⠿</span><button class="tl-move" data-tl-move="up" data-tl-kind="${reorder}" data-room="${esc(r.id)}" data-index="${lane.index}" aria-label="Higher priority"${this._tlBusy ? " disabled" : ""}>▲</button><button class="tl-move" data-tl-move="down" data-tl-kind="${reorder}" data-room="${esc(r.id)}" data-index="${lane.index}" aria-label="Lower priority"${this._tlBusy ? " disabled" : ""}>▼</button>` : "";
-    const kindTag = lane.key === "house_rule" ? `<small class="muted">house rule</small>` : lane.key === "inform" ? `<small class="muted">Inform</small>` : "";
+    const kindTag = lane.key === "house_rule" ? `<small class="muted">house rule</small>` : lane.key === "inform" ? `<small class="muted">Inform</small>` : lane.key === "hold" ? `<small class="muted">from ${esc(lane.source)}</small>` : "";
     const pop = this._tlPop && this._tlPop.room === r.id && this._tlPop.lane === li ? this._tlPopCard(r, lane, lane.bands[this._tlPop.band]) : "";
     return `<div class="tl-row${can ? " tl-drag" : ""}" ${can ? `draggable="true" data-tl-kind="${reorder}" data-room="${esc(r.id)}" data-index="${lane.index}"` : ""}>
         <div class="tl-label">${handle}<span>${esc(lane.label)}</span>${kindTag}</div>
-        <div><div class="tl-lane${lane.key === "inform" || lane.key === "someone" ? " thin" : ""}">${inner}${overlay}</div>${lane.note ? `<div class="tl-note">${esc(lane.note)}</div>` : ""}</div>
+        <div><div class="tl-lane${lane.key === "inform" || lane.key === "hold" || lane.key === "someone" ? " thin" : ""}">${inner}${overlay}</div>${lane.note ? `<div class="tl-note">${esc(lane.note)}</div>` : ""}</div>
       </div>${pop}`;
   }
 
@@ -1131,6 +1139,11 @@ class RoomRoutinesPanel extends HTMLElement {
     const room = d.rooms.find((r) => r.id === roomId);
     const list = kind === "house_rules" ? d.house.house_rules || [] : (room?.settings?.[kind] || []);
     const order = list.map((_, i) => i);
+    if (kind === "signals") {
+      // Other integrations' holds rank as one entry (-1) among the room's Informs.
+      const at = room?.settings?.externals_at;
+      order.splice(at == null ? order.length : Math.min(at, order.length), 0, -1);
+    }
     const pos = order.indexOf(from);
     if (pos < 0 || to < 0 || to >= order.length || from === to) return;
     order.splice(pos, 1);
@@ -1439,7 +1452,12 @@ class RoomRoutinesPanel extends HTMLElement {
       ${this._entityOptions()}
       ${rows || `<div class="meta">None.</div>`}
       <div class="row"><button class="btn small" data-action="signal-add">Add one</button></div>
-      <span class="help">Some of the room's lights tell you something while it's true: in a call, the desk lamp purple; muted, green. While one holds a light, nothing else in the room touches it. It shows even when the room is off, and when it ends the light goes back to what the room is doing, or to how it was before. If two want the same light, the first in the list wins. A light effect only works if the light offers one by that name.</span>
+      ${r.signals.length ? `<label>Lights held by other integrations (alerts) rank
+        <select data-root="room" data-edit="externals_at" data-number>
+          <option value="" ${r.externals_at == null ? "selected" : ""}>after every Inform</option>
+          ${r.signals.map((sig, i) => `<option value="${i}" ${r.externals_at === i ? "selected" : ""}>above ${esc(sig.name || `Inform ${i + 1}`)}</option>`).join("")}
+        </select></label>` : ""}
+      <span class="help">Some of the room's lights tell you something while it's true: in a call, the desk lamp purple; muted, green. While one holds a light, nothing else in the room touches it. It shows even when the room is off, and when it ends the light goes back to what the room is doing, or to how it was before. If two want the same light, the first in the list wins. Other integrations can hold the room's lights the same way (with <code>room_routines.inform_start</code>); they show whatever the room's mode, and come after the room's own Informs unless you choose otherwise above. A light effect only works if the light offers one by that name.</span>
     </fieldset>`;
   }
 
@@ -2165,6 +2183,10 @@ class RoomRoutinesPanel extends HTMLElement {
         this._render();
         return;
       }
+      case "hold-end":
+        await this._ws({ type: "room_routines/end_hold", source: el.dataset.source }, "Handed the lights back.");
+        this._render();
+        return;
       case "suggestion-dismiss":
         await this._ws({ type: "room_routines/dismiss", key: el.dataset.key }, "Hidden for four weeks.");
         this._render();
@@ -2443,6 +2465,7 @@ class RoomRoutinesPanel extends HTMLElement {
           only_when: this._cleanConds(r.only_when),
           rules: this._cleanRules(r.rules, false),
           signals: this._cleanSignals(r.signals),
+          externals_at: r.externals_at == null || r.externals_at >= r.signals.length ? null : r.externals_at,
           timers: r.timers.map((t) => {
             const out = { at: t.at || "", action: t.action || "on", days: t.days || "every_day" };
             if (out.days === "days") out.weekdays = t.weekdays || [];

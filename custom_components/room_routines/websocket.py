@@ -71,6 +71,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         ws_scene_draft,
         ws_dismiss,
         ws_history,
+        ws_end_hold,
     ):
         websocket_api.async_register_command(hass, command)
 
@@ -192,6 +193,7 @@ def room_snapshot(hass: HomeAssistant, runner: RoomRunner) -> dict[str, Any]:
             "only_when": list(stored.get("only_when") or []),
             "rules": list(stored.get("rules") or []),
             "signals": list(stored.get("signals") or []),
+            "externals_at": stored.get("externals_at"),
         },
         "looks": dict(stored.get("looks") or {}),
         "dim_looks": dict(stored.get("dim_looks") or {}),
@@ -438,6 +440,7 @@ ROOM_FIELDS = vol.Schema(
         vol.Optional("only_when"): [dict],
         vol.Optional("rules"): [dict],
         vol.Optional("signals"): [dict],
+        vol.Optional("externals_at"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=0))),
     }
 )
 
@@ -649,6 +652,18 @@ def ws_reorder(hass: HomeAssistant, connection: websocket_api.ActiveConnection, 
         return
     _save(hass, house, options)
     connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/end_hold", vol.Required("source"): str})
+@websocket_api.require_admin
+@callback
+def ws_end_hold(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """End another integration's hold from the page (the integration was removed, say)."""
+    house = _house(hass)
+    if house is None:
+        connection.send_error(msg["id"], "not_set_up", "Room Routines isn't set up")
+        return
+    connection.send_result(msg["id"], {"ended": house.end_hold(msg["source"])})
 
 
 # ---- history and the dry-run check -------------------------------------------------

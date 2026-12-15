@@ -109,3 +109,49 @@ async def test_only_a_live_lights_out_on_its_days_ends_the_routine(hass, lights,
     lanes = {l["label"]: l for l in office["lanes"] if l["key"] == "base"}
     sat = next(l for label, l in lanes.items() if "Sat" in label)
     assert sat["bands"][-1]["end"] == 23 * 60
+
+
+GREEN = {"rgb_color": [0, 255, 0], "brightness_pct": 100}
+
+
+async def test_a_hold_gets_a_lane_where_the_room_ranks_it(hass, lights, hass_ws_client, freezer):
+    entry = await setup(hass)
+    await hass.services.async_call(DOMAIN, "inform_start", {"source": "alerts.washer", "name": "Washing done",
+                                                            "lights": {LAMP: GREEN}}, blocking=True)
+    await hass.async_block_till_done()
+    freezer.move_to("2026-10-15 09:30:00+00:00")
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "room_routines/timeline"})
+    office = next(r for r in (await ws.receive_json())["result"]["rooms"] if r["id"] == "office")
+    keys = [lane["key"] for lane in office["lanes"]]
+    assert keys[-3:] == ["inform", "inform", "hold"]  # after both Informs by default
+    hold = office["lanes"][-1]
+    assert hold["label"] == "Washing done" and hold["source"] == "alerts.washer" and hold["holding"]
+    assert hold["look"]["lights"][0]["rgb"] == [0, 255, 0]
+    assert office["history"]["held"]["hold:alerts.washer"] == [[720, 750]]
+    # Moved above "Muted" (the marker -1 first): saved as externals_at 0.
+    await ws.send_json({"id": 2, "type": "room_routines/reorder", "kind": "signals", "room_id": "office", "order": [-1, 0, 1]})
+    assert (await ws.receive_json())["success"]
+    await hass.async_block_till_done()
+    assert entry.options["rooms"]["office"]["externals_at"] == 0
+    await ws.send_json({"id": 3, "type": "room_routines/timeline"})
+    office = next(r for r in (await ws.receive_json())["result"]["rooms"] if r["id"] == "office")
+    assert [lane["key"] for lane in office["lanes"]][-3:] == ["hold", "inform", "inform"]
+    # The hold survived the reload the new order made, and the page can end it.
+    await ws.send_json({"id": 4, "type": "room_routines/end_hold", "source": "alerts.washer"})
+    assert (await ws.receive_json())["result"] == {"ended": True}
+    await hass.async_block_till_done()
+    assert not entry.runtime_data.holds
+
+
+async def test_a_room_that_is_off_shows_its_hold_lanes(hass, lights, hass_ws_client):
+    await setup(hass)
+    await hass.services.async_call("select", "select_option",
+                                   {"entity_id": "select.bathroom_routine_mode", "option": "off"}, blocking=True)
+    await hass.services.async_call(DOMAIN, "inform_start", {"source": "alerts.bins", "lights": {BATH: GREEN}},
+                                   blocking=True)
+    await hass.async_block_till_done()
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "room_routines/timeline"})
+    bath = next(r for r in (await ws.receive_json())["result"]["rooms"] if r["id"] == "bath")
+    assert bath["group"] == "offholds" and [lane["label"] for lane in bath["lanes"]] == ["alerts.bins"]
