@@ -258,6 +258,46 @@
           "description": "The room's status sensor (one or more)."
         }
       }
+    },
+    "inform_start": {
+      "name": "Hold room lights (for other integrations)",
+      "description": "Shows a look on some room lights the way a room's Informs do, in any room mode, until inform_end with the same source. Calling it again with the same source changes the hold. Refused if a light is in no room.",
+      "fields": {
+        "source": {
+          "name": "Source",
+          "description": "The caller's own id for this hold, e.g. alerts.washer. One hold per source."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Shown on the page, the Timeline and in the logbook."
+        },
+        "lights": {
+          "name": "Lights",
+          "description": "Each light's look while held: on, brightness_pct, color_temp_kelvin, rgb_color."
+        },
+        "flash": {
+          "name": "Flash",
+          "description": "Flash once when the hold starts."
+        },
+        "effect": {
+          "name": "Effect",
+          "description": "One of the light's own effects."
+        }
+      }
+    },
+    "inform_end": {
+      "name": "Let go of room lights (for other integrations)",
+      "description": "Ends the hold started with this source: its lights go back to what the room is doing, or to how they were.",
+      "fields": {
+        "source": {
+          "name": "Source",
+          "description": "The id the hold was started with."
+        }
+      }
+    },
+    "get_rooms": {
+      "name": "Get rooms",
+      "description": "Every room's lights (and which of them can be held), and the holds now. For other integrations."
     }
   }
 }

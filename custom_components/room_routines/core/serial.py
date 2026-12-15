@@ -28,6 +28,7 @@ The config entry's options hold plain JSON:
           "only_when": [{"entity": "binary_sensor.quiet_hours", "state": "on", "negate": true}, ...],
           "rules": [{"when": {"entity": "...", "state": "on"}, "action": "nothing" | "look" | "cap",
                      "scene": "scene.x" | "period": "Overnight", "max_pct": 20}, ...],
+          "externals_at": 1,               (optional: other integrations' holds rank after this many Informs; all if left out)
           "looks": {"<period>": {"nothing": true} | {"scene": "scene.x"} | {"lights": {...}, "blinds": {...}}},
           "dim_looks": {"<period>": ...}   (same form; the Dark Day track)
           "someone_looks": {...}, "someone_dim_looks": {...}
@@ -187,6 +188,7 @@ def room_from(data: Mapping[str, Any]) -> RoomConfig:
         only_when=tuple(condition_from(c) for c in data.get("only_when") or ()),
         rules=tuple(rule_from(r) for r in data.get("rules") or ()),
         signals=tuple(signal_from(s) for s in data.get("signals") or ()),
+        externals_at=None if data.get("externals_at") is None else int(data["externals_at"]),
     )
 
 

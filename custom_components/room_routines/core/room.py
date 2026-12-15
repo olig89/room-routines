@@ -105,7 +105,7 @@ wiring.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
 from enum import Enum
@@ -207,6 +207,9 @@ class RoomConfig:
     rules: tuple[Rule, ...] = ()
     # Signals: some lights show something while it's true (first in the list wins).
     signals: tuple[Signal, ...] = ()
+    # Where other integrations' holds rank among the signals: after this many of
+    # them (None: after all of them).
+    externals_at: int | None = None
 
     def blend_minutes(self, period: str) -> float:
         """How many minutes this period's blend into the next one lasts (centred on
@@ -341,8 +344,13 @@ class Room:
         track: str = NORMAL,
         auto_dim: float = 1.0,
         scene_reader: SceneReader | None = None,
+        live: bool = True,
     ) -> None:
         self.config = config
+        # Whether the room runs its lights (False: log only or off). Only a live room
+        # shows its own signals; other integrations' holds show either way, and a
+        # room that isn't live gives their lights back to how they were.
+        self.live = live
         self.schedule = schedule
         self.period = period
         self.track = track
@@ -780,23 +788,29 @@ class Room:
         current: Mapping[str, LightTarget],
         now: datetime,
         flash: bool = True,
+        external: Sequence[Signal] = (),
     ) -> Decision:
-        """The entities signals read changed: take, change or give back lights.
-        ``current`` is how the lights are now (what to go back to later). An entity
-        that's unavailable or unknown changes nothing (a blip isn't the end of a
-        call); a missing entity counts as false. ``flash`` False when the signal
-        isn't new (start-up, an entity reporting in late)."""
-        unsure = {s.when.entity for s in self.config.signals if states.get(s.when.entity) in ("unavailable", "unknown")}
-        new = held_by(self.config.signals, states, self.config.lights)
+        """The entities signals read changed, or another integration's holds did:
+        take, change or give back lights. ``current`` is how the lights are now (what
+        to go back to later). An entity that's unavailable or unknown changes nothing
+        (a blip isn't the end of a call); a missing entity counts as false. ``flash``
+        False when the signal isn't new (start-up, an entity reporting in late).
+        ``external``: the holds from other integrations now, first started first."""
+        own = self.config.signals if self.live else ()
+        unsure = {
+            s.when.entity for s in own
+            if s.when is not None and states.get(s.when.entity) in ("unavailable", "unknown")
+        }
+        new = held_by(own, states, self.config.lights, external, self.config.externals_at)
         for light, signal in self.held.items():
-            if light not in new and signal.when.entity in unsure:
+            if light not in new and signal.when is not None and signal.when.entity in unsure:
                 new[light] = signal
         old = self.held
         # Lights remembered from before a restart that no signal holds any more.
         stale = [
             light for light in self.before
             if light not in old and light not in new
-            and not any(light in s.lights and s.when.entity in unsure for s in self.config.signals)
+            and not any(light in s.lights and s.when is not None and s.when.entity in unsure for s in own)
         ]
         if new == self.held and not stale:
             return self._unchanged()
@@ -823,13 +837,14 @@ class Room:
         return self._decide("; ".join(parts), *actions)
 
     def release_signals(self, now: datetime) -> Decision:
-        """Give every held light back (the room is being switched to log-only or off)."""
-        if not self.held:
+        """Give back the lights the room's own signals hold (the room is being switched
+        to log-only or off). Other integrations' holds stay."""
+        released = [light for light, signal in self.held.items() if signal.source is None]
+        if not released:
             return self._unchanged()
-        released = list(self.held)
         back = self._fallback(released, now)
         effects = any(self.held[light].effect for light in released)
-        self.held = {}
+        self.held = {light: signal for light, signal in self.held.items() if light not in released}
         for light in released:
             self.before.pop(light, None)
         return self._decide("inform lights handed back", ApplyLook(Look(back), signal=True, effect="off" if effects else None))
@@ -841,11 +856,12 @@ class Room:
 
     def _fallback(self, lights: list[str], now: datetime) -> dict[str, LightTarget]:
         """Where released lights go: what the room is doing with them, else how
-        they were before the signal took them (off if that isn't known)."""
+        they were before the signal took them (off if that isn't known). A room that
+        isn't live isn't doing anything with them."""
         if not lights:
             return {}
         room: Mapping[str, LightTarget] = {}
-        if self.state is State.OWNED and not self.paused:
+        if self.live and self.state is State.OWNED and not self.paused:
             look, factor, _ = self._target(now)
             plain = None if look.nothing else self._plain(look, factor)
             room = plain.lights if plain is not None else {}
@@ -856,10 +872,10 @@ class Room:
 
     def signal_status(self) -> list[dict]:
         """For the page: each signal holding lights now."""
-        out: dict[str, list[str]] = {}
+        out: dict[tuple[str, str | None], list[str]] = {}
         for light, signal in self.held.items():
-            out.setdefault(signal.name, []).append(light)
-        return [{"name": name, "lights": lights} for name, lights in out.items()]
+            out.setdefault((signal.name, signal.source), []).append(light)
+        return [{"name": name, "source": source, "lights": lights} for (name, source), lights in out.items()]
 
     def _check_timer(self, now: datetime) -> Decision | None:
         """Start or cancel the switch-off countdown for an owned room."""
@@ -896,8 +912,9 @@ class Room:
 
     def _go_idle(self) -> None:
         self.someone_lit.clear()
-        for light in self.held:
-            self.before[light] = LightTarget(False)  # the room went off under the signal
+        if self.live:
+            for light in self.held:
+                self.before[light] = LightTarget(False)  # the room went off under the signal
         self.state = State.IDLE
         self.ambient_on = False
         self.someone_on = False
