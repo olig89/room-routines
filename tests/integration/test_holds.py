@@ -175,3 +175,23 @@ async def test_a_replace_flashes_only_when_its_lights_or_looks_change(hass, ligh
     await start(hass, lights={IRIS: red})  # shrinking, without flash
     assert flashes(lights) == 4
     assert lights.of("turn_off")[-1]["entity_id"] == PLAY  # back to how it was
+
+
+async def test_a_hold_in_a_room_that_is_off_can_be_ended_from_the_page(hass, lights, hass_ws_client):
+    """An off room is only a folded row on the page: its data still carries the hold,
+    with the source the row's End button sends."""
+    await setup(hass, "off")
+    await start(hass)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "room_routines/subscribe"})
+    assert (await ws.receive_json())["success"]
+    office = next(r for r in (await ws.receive_json())["event"]["rooms"] if r["id"] == "office")
+    assert office["mode"] == "off"
+    assert office["signals_now"] == [{"name": "Washing done", "source": "alerts.washer", "lights": [IRIS]}]
+    await ws.send_json({"id": 2, "type": "room_routines/end_hold", "source": "alerts.washer"})
+    reply = await ws.receive_json()
+    while reply.get("id") != 2:  # the subscription may send an update first
+        reply = await ws.receive_json()
+    assert reply["result"] == {"ended": True}
+    await hass.async_block_till_done()
+    assert not runner(hass).room.held and lights.of("turn_off")[-1]["entity_id"] == IRIS

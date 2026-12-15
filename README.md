@@ -117,7 +117,9 @@ room can run in log-only mode first.
   while an entity is in a state: in a call, the desk lamp purple; muted, green.
   Colour and brightness per light, optionally one of the light's own effects and
   a flash when it starts. While one holds a light nothing else in the room
-  touches it (a scene look is sent without it), it shows even with the room off,
+  touches it (a scene look is sent without it), it shows only while the room's
+  mode is live (whether or not its lights are on; holds from other integrations
+  show in any mode, see "For other integrations"),
   and when it ends the light goes back to what the room is doing, or to how it
   was before. If two want the same light, the first in the list wins.
 - **Lights out** (optional, any number): switch the house off at the end of the
