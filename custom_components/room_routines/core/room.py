@@ -1026,6 +1026,13 @@ class Room:
             decision = self._decide(decision.reason, *decision.actions, WakeAt(wake))
         return decision
 
+    def reapply(self, now: datetime) -> Decision:
+        """Send the look again, as it is now (lights that woke up after a restart
+        somewhere else than they were asked to go)."""
+        if self.state is not State.OWNED:
+            return self._unchanged()
+        return self._restyle("lights reporting in after a restart", blinds=False, now=now, release=False)
+
     # -- events --
 
     def sensor(self, entity: str, on: bool, now: datetime) -> Decision:
