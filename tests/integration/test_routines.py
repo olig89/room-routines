@@ -286,6 +286,82 @@ async def test_a_restart_sends_the_look_once(hass, lights, freezer):
     assert len(lights.of("turn_on")) - sent <= 1
 
 
+async def picked_up_after_a_restart(hass, freezer, entry) -> None:
+    """Run the routine, restart Home Assistant and pick the routine up again."""
+    await hass.services.async_call(DOMAIN, "switch_on", {"entity_id": STATUS}, blocking=True)
+    await hass.async_block_till_done()
+    hass.states.async_set(PLAY, "on", {"brightness": 102, "supported_features": LightEntityFeature.TRANSITION})
+    await hass.async_block_till_done()
+    await at(hass, freezer, "2026-09-28 07:00:10+00:00")
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await live(hass)
+    assert room(hass).state.value == "owned"
+
+
+async def test_a_light_settling_after_a_restart_is_not_a_hand_change(hass, lights, freezer):
+    # A template light over a slow (mesh) lamp reports in seconds after the room
+    # was picked up, at a level the room never asked for: it is waking up, not a
+    # person. The room keeps it and sends it its look again.
+    entry = await setup(hass)
+    await picked_up_after_a_restart(hass, freezer, entry)
+    sent = len(lights.of("turn_on"))
+    await at(hass, freezer, "2026-09-28 07:00:20+00:00")
+    hass.states.async_set(PLAY, "on", {"brightness": 230, "supported_features": LightEntityFeature.TRANSITION})
+    await hass.async_block_till_done()
+    r = room(hass)
+    assert not r.hand, r.last.reason
+    await at(hass, freezer, "2026-09-28 07:00:30+00:00")
+    again = lights.of("turn_on")[sent:]
+    assert again and again[-1]["brightness_pct"] == 40, again
+
+
+async def test_a_light_back_late_after_a_restart_gets_its_own_time_to_settle(hass, lights, freezer):
+    lamp = "light.office_lamp"
+    hass.states.async_set(lamp, "off", {"supported_features": LightEntityFeature.TRANSITION})
+    both = {"lights": {**FOCUS["lights"], lamp: FOCUS["lights"][PLAY]}}
+    entry = await setup(hass, lights=[PLAY, lamp], looks={"Morning": both, "Evening": DARK})
+    await hass.services.async_call(DOMAIN, "switch_on", {"entity_id": STATUS}, blocking=True)
+    await hass.async_block_till_done()
+    on = {"brightness": 102, "supported_features": LightEntityFeature.TRANSITION}
+    hass.states.async_set(PLAY, "on", on)
+    hass.states.async_set(lamp, "on", on)
+    await hass.async_block_till_done()
+    await at(hass, freezer, "2026-09-28 07:00:10+00:00")
+    hass.states.async_set(lamp, "unavailable")  # the restart: this one isn't back yet
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await live(hass)
+    assert room(hass).state.value == "owned"
+    await at(hass, freezer, "2026-09-28 07:03:00+00:00")  # past PLAY's two minutes
+    hass.states.async_set(lamp, "on", {"brightness": 230, "supported_features": LightEntityFeature.TRANSITION})
+    await hass.async_block_till_done()
+    assert lamp not in room(hass).hand, room(hass).last.reason
+
+
+async def test_a_change_well_after_a_restart_is_still_by_hand(hass, lights, freezer):
+    entry = await setup(hass)
+    await picked_up_after_a_restart(hass, freezer, entry)
+    await at(hass, freezer, "2026-09-28 07:05:00+00:00")
+    hass.states.async_set(PLAY, "on", {"brightness": 230, "supported_features": LightEntityFeature.TRANSITION})
+    await hass.async_block_till_done()
+    assert PLAY in room(hass).hand
+
+
+async def test_a_person_in_home_assistant_just_after_a_restart_is_by_hand(hass, lights, freezer, hass_admin_user):
+    from homeassistant.core import Context
+
+    entry = await setup(hass)
+    await picked_up_after_a_restart(hass, freezer, entry)
+    await at(hass, freezer, "2026-09-28 07:00:20+00:00")
+    hass.states.async_set(
+        PLAY, "on", {"brightness": 230, "supported_features": LightEntityFeature.TRANSITION},
+        context=Context(user_id=hass_admin_user.id),
+    )
+    await hass.async_block_till_done()
+    assert PLAY in room(hass).hand
+
+
 MOTION = "binary_sensor.office_motion"
 BRIGHT = {"lights": {PLAY: {"on": True, "brightness_pct": 80, "color_temp_kelvin": 4000}}}
 

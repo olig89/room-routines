@@ -117,6 +117,13 @@ STORE_VERSION = 1
 # After a restart, how long a room waits for its lights to come back before it
 # stops trying to pick its routine up again (lights reporting late, as KNX can).
 RESTORE_GRACE = timedelta(minutes=5)
+# After a routine is picked up again, how long each light counts as still waking
+# up: a report of a level the room never asked for is the light (or a template
+# light over a slow lamp) settling, not a person, and the room sends its look
+# again. Counted from the pickup, or for a light not back yet, from its first
+# report (no later than RESTORE_GRACE after the pickup).
+WAKING_UP = timedelta(minutes=2)
+WAKING_RESEND = timedelta(seconds=5)  # reports in a row get the look once
 # A routine remembered from longer ago than this counts as started at the restart
 # (so habits don't read a days-long downtime as time with the lights on).
 MAX_REMEMBERED_AGE = timedelta(days=1)
@@ -187,6 +194,11 @@ class RoomRunner:
         self._memory_read = False
         self._room_mode: str | None = None  # the mode the current core room was built for
         self._grace_end: CALLBACK_TYPE | None = None
+        # Just after a pickup: when each light stops counting as waking up (a light
+        # not back yet gets its time at its first report), until ``_waking_until``.
+        self._waking: dict[str, datetime] = {}
+        self._waking_until: datetime | None = None
+        self._resend: CALLBACK_TYPE | None = None
         # Lights a signal left with an effect while switching them off: the next
         # switch-on clears it.
         self._effect_left: set[str] = set()
@@ -243,6 +255,7 @@ class RoomRunner:
         if self._grace_end:
             self._grace_end()
             self._grace_end = None
+        self._stop_waking()
         while self._unsubs:
             self._unsubs.pop()()
 
@@ -301,6 +314,7 @@ class RoomRunner:
             self.config.externals_at,
         ))
         lights_on = self.mode == MODE_LIVE and self._any_on(signalled)
+        self._stop_waking()
         self.room = Room(
             self.config, self.schedule, self.period_now(now), lights_on, now,
             stealth=self.house.stealth, track=self.house.track, auto_dim=self.house.tracks.factor,
@@ -367,7 +381,42 @@ class RoomRunner:
         self._run(self.room.restore(
             owned_at, bool(memory.get("paused")), now, memory.get("ambient"), memory.get("someone"), hand, hand_set
         ))
+        if self.room.state is State.OWNED:
+            self._waking_until = now + RESTORE_GRACE
+            self._waking = {
+                light: now + WAKING_UP for light in self.config.switchable() if self._reporting(light)
+            }
         self._apply_resume()
+
+    def _reporting(self, light: str) -> bool:
+        state = self.hass.states.get(light)
+        return state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+
+    def _still_waking(self, light: str, now: datetime) -> bool:
+        """Whether ``light`` still counts as waking up after a pickup (see WAKING_UP)."""
+        if self._waking_until is None:
+            return False
+        if now > self._waking_until:
+            self._stop_waking()
+            return False
+        until = self._waking.setdefault(light, now + WAKING_UP)  # its first report since the restart
+        return now <= until
+
+    @callback
+    def _stop_waking(self) -> None:
+        self._waking = {}
+        self._waking_until = None
+        if self._resend:
+            self._resend()
+            self._resend = None
+
+    @callback
+    def _resend_look(self, _now: datetime) -> None:
+        """Lights that woke up somewhere else than asked: send the room's look again."""
+        self._resend = None
+        if self.room is None or self.mode != MODE_LIVE or self.room.state is not State.OWNED:
+            return
+        self._run(self.room.reapply(dt_util.now()))
 
     def _persist(self) -> None:
         """Remember whether the routine is running, for the next restart."""
@@ -519,6 +568,13 @@ class RoomRunner:
                 entity, now, on, brightness_pct(new) if on else None,
                 context_id=new.context.id, parent_id=new.context.parent_id,
             )
+        if not own and new.context.user_id is None and self._still_waking(entity, now):
+            # Just picked up after a restart: a light reporting in where the room
+            # didn't put it is waking up (a template light over a slow lamp, a
+            # status read answering late), not a person. Send it the look again.
+            own = True
+            if self._resend is None:
+                self._resend = async_call_later(self.hass, WAKING_RESEND.total_seconds(), self._resend_look)
         if not own:
             self._before_fade.pop(entity, None)  # a person's level wins from now on
         # How a person set it: a room that blends held lights moves on from there.

@@ -92,7 +92,12 @@ room can run in log-only mode first.
   A routine that was running carries on after Home Assistant restarts (a hand
   change that was holding it stays held), instead of the room treating its lit
   lights as switched on by hand. A light that reports in late after the restart
-  still counts, for up to five minutes.
+  still counts, for up to five minutes. For two minutes after the routine is
+  picked up (from its first report, for a light that's back later), a light
+  showing a level the room didn't ask for is taken as still waking up (a
+  template light over a slow lamp, a status read answering late), not as a
+  change by hand: the room sends it its look again. A change made in Home
+  Assistant itself in those minutes still counts as by hand.
 - **Listening to the rest of the house** (per room, all optional):
   - **starters**: start the routine when any entity reaches a state (a computer
     switching on, a door opening, someone coming home); unlike a motion sensor it
